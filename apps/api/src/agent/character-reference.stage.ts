@@ -24,6 +24,7 @@ import { GenerationProviderTelemetry } from './generation-provider-telemetry';
 import type { GenerationStage } from './generation-stage';
 import {
   asGenerationFailure,
+  GenerationControlError,
   isGenerationFailureError,
   isProviderCancellationError,
   safeProviderFailureMessage,
@@ -78,6 +79,14 @@ export interface CharacterSheetRegenerationOutput {
 export interface CharacterReferenceLoadOutput {
   reference?: ImageReference;
   loadError?: string;
+}
+
+export class InvalidCharacterSheetError extends GenerationControlError {
+  readonly failureKind = 'invalid_response' as const;
+
+  constructor() {
+    super('invalid_output', 'The image provider returned an invalid character sheet.');
+  }
 }
 
 function providerName(raw: string | undefined): GenerationProviderName {
@@ -223,7 +232,11 @@ export class CharacterReferenceStage implements GenerationStage<
     } catch (err) {
       throwIfAborted(signal);
       if (isProviderCancellationError(err)) throw err;
-      if (requirePersonalization || (isGenerationFailureError(err) && err.reason === 'refusal'))
+      if (
+        requirePersonalization ||
+        err instanceof InvalidCharacterSheetError ||
+        (isGenerationFailureError(err) && err.reason === 'refusal')
+      )
         throw err;
       const sheetError = safeProviderFailureMessage(err);
       error = sheetError;
@@ -275,6 +288,7 @@ export class CharacterReferenceStage implements GenerationStage<
       throwIfAborted(signal);
       if (isProviderCancellationError(err)) throw err;
       if (
+        err instanceof InvalidCharacterSheetError ||
         (isGenerationFailureError(err) && err.reason === 'refusal') ||
         (process.env['CHARACTER_FALLBACK_POLICY'] !== 'allow_degraded' &&
           (this.imageProvider.providerName === 'openai' ||
@@ -369,14 +383,17 @@ export class CharacterReferenceStage implements GenerationStage<
         this.imageProvider.characterReferencePromptVersion ??
         promptVersion(this.imageProvider, 'legacy-character-reference-v1'),
       promptInput: { bookId, characterProfile },
-      execute: (options) =>
-        this.imageProvider.generateCharacterSheet(
+      execute: async (options) => {
+        const output = await this.imageProvider.generateCharacterSheet(
           {
             bookId,
             characterProfile,
           },
           { ...options, ...(signal && { signal }) },
-        ),
+        );
+        if (!(await validateImage(output.buffer))) throw new InvalidCharacterSheetError();
+        return output;
+      },
     });
   }
 }

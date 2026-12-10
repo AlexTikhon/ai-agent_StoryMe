@@ -12,6 +12,7 @@ import {
 import { PrismaService } from '../database/prisma.service';
 import {
   CharacterReferenceStage,
+  InvalidCharacterSheetError,
   type CharacterBuildStageOutput,
 } from './character-reference.stage';
 import type { GenerationExecutionContext } from './generation-execution-context';
@@ -27,14 +28,20 @@ import { GenerationResultCollector } from './generation-result.collector';
 import { GenerationResumeService } from './generation-resume.service';
 import { StoryQualityService } from './story-quality.service';
 
-function refusalOutcome(step: AgentStep): GenerationOutcome {
+const PROVIDER_REFUSAL_MESSAGE = 'The AI provider declined this request under its content policy.';
+
+function failedGenerationOutcome(
+  step: AgentStep,
+  failureReason: 'refusal' | 'invalid_output',
+  errorMessage: string,
+): GenerationOutcome {
   return {
     status: 'failed',
     completedStep: step,
     failedStep: step,
-    failureReason: 'refusal',
-    errorCode: generationFailureCode('refusal'),
-    errorMessage: 'The AI provider declined this request under its content policy.',
+    failureReason,
+    errorCode: generationFailureCode(failureReason),
+    errorMessage,
     bookUpdate: {},
     agentLogs: [],
   };
@@ -141,8 +148,11 @@ export class AgentService {
       }
     } catch (error) {
       throwIfAborted(ctx.signal);
+      if (error instanceof InvalidCharacterSheetError) {
+        return failedGenerationOutcome(AgentStep.char_build, 'invalid_output', error.message);
+      }
       if (isGenerationFailureError(error) && error.reason === 'refusal') {
-        return refusalOutcome(AgentStep.char_build);
+        return failedGenerationOutcome(AgentStep.char_build, 'refusal', PROVIDER_REFUSAL_MESSAGE);
       }
       throw error;
     }
@@ -256,7 +266,9 @@ export class AgentService {
       signal: ctx.signal,
     });
     throwIfAborted(ctx.signal);
-    if (imagePhase.failureReason === 'refusal') return refusalOutcome(AgentStep.image_gen);
+    if (imagePhase.failureReason === 'refusal') {
+      return failedGenerationOutcome(AgentStep.image_gen, 'refusal', PROVIDER_REFUSAL_MESSAGE);
+    }
 
     return this.publication.publish({
       book,

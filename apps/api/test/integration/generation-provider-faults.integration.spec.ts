@@ -254,6 +254,27 @@ describe('generation provider fault injection (real PostgreSQL)', () => {
     return { agent, images, pdfs };
   }
 
+  async function expectInvalidSheet(runId: string) {
+    const run = await prisma.generationRun.findUniqueOrThrow({ where: { id: runId } });
+    const book = await prisma.book.findUniqueOrThrow({ where: { id: run.bookId } });
+    expect(run).toMatchObject({
+      status: 'failed',
+      currentStep: 'char_build',
+      errorCode: 'GENERATION_INVALID_OUTPUT',
+      providerOperations: expect.arrayContaining([
+        expect.objectContaining({
+          operation: 'character_sheet',
+          state: 'known_failure',
+          failureReason: 'invalid_output',
+        }),
+      ]),
+    });
+    expect(book.generationCheckpoint).not.toHaveProperty(
+      'artifacts.character_sheet.key',
+      expect.stringContaining(`/runs/${runId}/`),
+    );
+  }
+
   it.each(['rate_limit', 'network_error'] as const)(
     'recovers from one %s attempt with one authoritative publication and charge',
     async (failure) => {
@@ -388,6 +409,23 @@ describe('generation provider fault injection (real PostgreSQL)', () => {
       publishedRunId: previousPublishedRunId,
       publishedRunFencingVersion: 7,
     });
+  });
+
+  it('rejects a nonempty decoded base64 sheet before storage and the story call', async () => {
+    const claim = await createClaim();
+    const story = new ScriptedStoryProvider([]);
+    const images = new MockImageGenerationProvider();
+    vi.spyOn(images, 'generateCharacterSheet').mockResolvedValue({
+      buffer: Buffer.from('bm90LWFuLWltYWdl', 'base64'),
+      contentType: 'image/png',
+    });
+    const harness = createHarness(story, { imageProvider: images });
+
+    const outcome = await harness.agent.startBookGeneration(claim.ctx);
+    expect(await coordinator.completeRun(claim.ctx, outcome)).toBe('applied');
+    await expectInvalidSheet(claim.run.id);
+    expect(story.stats.logicalCalls).toBe(0);
+    expect(harness.images.artifacts.size).toBe(0);
   });
 
   it('cancels delayed story work through AbortSignal and never publishes stale output', async () => {
@@ -596,5 +634,31 @@ describe('generation provider fault injection (real PostgreSQL)', () => {
       publishedRunId: partiallyReusable.run.id,
       publishedRunFencingVersion: 1,
     });
+    expect(published.publishedArtifactManifest).toHaveProperty('character_sheet.sha256');
+
+    const priorSheet = currentKeys.find((key) => key.endsWith('/character-sheet'))!;
+    initial.images.artifacts.set(priorSheet, Buffer.from('corrupt stored sheet'));
+    const corruptRetry = await createRetry(partiallyReusable.run.id);
+    const invalidReplacement = new ScriptedImageProvider([]);
+    const regenerateSheet = vi.spyOn(invalidReplacement, 'generateCharacterSheet');
+    regenerateSheet.mockResolvedValue({
+      buffer: Buffer.from('invalid replacement sheet'),
+      contentType: 'image/png',
+    });
+    const resumeStory = new ScriptedStoryProvider([]);
+    const resume = createHarness(resumeStory, {
+      imageProvider: invalidReplacement,
+      images: initial.images,
+      pdfs: initial.pdfs,
+    });
+
+    const corruptOutcome = await resume.agent.startBookGeneration(corruptRetry.ctx);
+    expect(await coordinator.completeRun(corruptRetry.ctx, corruptOutcome)).toBe('applied');
+    await expectInvalidSheet(corruptRetry.run.id);
+    expect(regenerateSheet).toHaveBeenCalledOnce();
+    expect(resumeStory.stats.logicalCalls).toBe(0);
+    expect(
+      [...initial.images.artifacts.keys()].some((key) => key.includes(corruptRetry.run.id)),
+    ).toBe(false);
   });
 });
