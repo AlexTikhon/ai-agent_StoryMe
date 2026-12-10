@@ -29,6 +29,11 @@ import {
   type ProviderExecutionOptions,
 } from '../../src/common/provider-execution';
 import type { GenerationExecutionContext } from '../../src/agent/generation-execution-context';
+import { GenerationRunService } from '../../src/agent/generation-run.service';
+import type { GenerationQueueService } from '../../src/agent/generation-queue.service';
+import { BookCrudService } from '../../src/books/book-crud.service';
+import { BookDiagnosticsService } from '../../src/books/book-diagnostics.service';
+import { OpenAIImageRequestError } from '../../src/images/openai-image-generation-provider';
 
 vi.mock('../../src/pdf/pdf-renderer', () => ({
   renderStorybookPdf: vi.fn(async () => Buffer.from('%PDF-1.4 deterministic-test')),
@@ -342,6 +347,47 @@ describe('generation provider fault injection (real PostgreSQL)', () => {
     expect(images.artifacts.size).toBe(1);
     expect(ledger.map((entry) => entry.amount).sort()).toEqual([-1, 1]);
     expect(user.credits).toBe(2);
+  });
+
+  it('exposes an illustration refusal in generation diagnostics and preserves the published edition', async () => {
+    const previousPublishedRunId = randomUUID();
+    const claim = await createClaim({ previousPublishedRunId });
+    const images = new MockImageGenerationProvider();
+    const generateImage = images.generateImage.bind(images);
+    const refusal = new OpenAIImageRequestError('Policy refusal', { failureKind: 'refusal' });
+    vi.spyOn(images, 'generateImage').mockImplementation(async (input, options) => {
+      if (input.entry.kind === 'page' && input.entry.pageNumber === 1) throw refusal;
+      if (input.entry.kind === 'cover') throw new Error('Temporary provider error');
+      return generateImage(input, options);
+    });
+    const { agent, pdfs } = createHarness(new ScriptedStoryProvider([{ result: 'success' }]), {
+      imageProvider: images,
+    });
+
+    const outcome = await agent.startBookGeneration(claim.ctx);
+    expect(await coordinator.completeRun(claim.ctx, outcome)).toBe('applied');
+    expect(outcome).toMatchObject({
+      status: 'failed',
+      failedStep: 'image_gen',
+      failureReason: 'refusal',
+    });
+    expect(pdfs.writes).toBe(0);
+    const diagnostics = new BookDiagnosticsService(
+      new BookCrudService(prisma),
+      prisma,
+      new GenerationRunService(prisma),
+      { getQueueDiagnostics: async () => null } as unknown as GenerationQueueService,
+      pdfs as unknown as PdfStorage,
+    );
+    const dto = await diagnostics.getGenerationDiagnostics(claim.book.id, claim.user.id);
+    expect(dto.latestAttempt?.error).toMatchObject({
+      code: 'GENERATION_REFUSAL',
+      failedStep: 'image_gen',
+    });
+    expect(await prisma.book.findUniqueOrThrow({ where: { id: claim.book.id } })).toMatchObject({
+      publishedRunId: previousPublishedRunId,
+      publishedRunFencingVersion: 7,
+    });
   });
 
   it('cancels delayed story work through AbortSignal and never publishes stale output', async () => {

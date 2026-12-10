@@ -165,7 +165,7 @@ export class ImageGenerationStage implements GenerationStage<
               : String(err)
             : safeProviderFailureMessage(err);
           this.logger.warn(
-            `Image generation/save failed for entry "${image.id}" (book ${bookId}): ${message}. Falling back to a placeholder for this entry.`,
+            `Image generation/save failed for entry "${image.id}" (book ${bookId}): ${message}. A missing required illustration blocks publication.`,
           );
           const diagnosticError =
             isGenerationFailureError(err) && err.cause !== undefined ? err.cause : err;

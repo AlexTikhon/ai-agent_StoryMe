@@ -533,14 +533,17 @@ export class OpenAIImageGenerationProvider implements ImageGenerationProvider {
 
     if (!response.ok) {
       const parsed = parseOpenAIErrorBody(response.body.bodyText ?? '');
+      const refused =
+        parsed.code === 'content_policy_violation' || parsed.code === 'moderation_blocked';
       this.logger.error(
         `${logLabel} failed: provider=openai model=${this.model} status=${response.status}${parsed.type ? ` type=${parsed.type}` : ''}${parsed.code ? ` code=${parsed.code}` : ''}`,
       );
       throw new OpenAIImageRequestError(
         `OpenAI image request failed with status ${response.status}`,
         buildDetails({
-          failureKind:
-            response.status === 429
+          failureKind: refused
+            ? 'refusal'
+            : response.status === 429
               ? 'rate_limit'
               : response.status === 401 || response.status === 403
                 ? 'authentication'

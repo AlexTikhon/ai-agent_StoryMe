@@ -650,11 +650,14 @@ describe('OpenAIImageGenerationProvider', () => {
         .catch((e) => e as OpenAIImageRequestError);
 
       expect(err).toBeInstanceOf(OpenAIImageRequestError);
+      expect(err.reason).toBe('refusal');
+      expect(err.details.failureKind).toBe('refusal');
       expect(err.details.httpStatus).toBe(400);
       expect(err.details.errorType).toBe('invalid_request_error');
       expect(err.details.errorCode).toBe('content_policy_violation');
       expect(err.message).toContain('status 400');
       expect(err.message).not.toContain('Your request was rejected by the safety system.');
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
     });
 
     it('never includes the raw response body verbatim when it is not valid JSON', async () => {
@@ -675,6 +678,8 @@ describe('OpenAIImageGenerationProvider', () => {
         .catch((e) => e as OpenAIImageRequestError);
 
       expect(err.details.httpStatus).toBe(500);
+      expect(err.reason).toBe('provider_transient_failure');
+      expect(err.details.failureKind).toBe('provider_error');
       expect(err.details.errorType).toBeUndefined();
       expect(err.details.errorCode).toBeUndefined();
       expect(err.message).not.toContain('not-json-and-possibly-unsafe-payload');

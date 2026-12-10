@@ -11,6 +11,7 @@ import { claimNamespace } from './generation-artifact-namespace';
 import { GenerationProviderTelemetry } from './generation-provider-telemetry';
 import { ImageGenerationStage, imageAssetLabel } from './image-generation.stage';
 import { ProviderCancellationError } from '../common/provider-execution';
+import { OpenAIImageRequestError } from '../images/openai-image-generation-provider';
 
 const namespace = claimNamespace('run-1', 3);
 const characterCard = {
@@ -187,6 +188,32 @@ describe('ImageGenerationStage', () => {
       }),
     ]);
     expect(storage.saveImageAsset).toHaveBeenCalledTimes(1);
+  });
+
+  it('records a policy refusal without retrying or storing an illustration', async () => {
+    const storage = makeStorage();
+    const provider = makeProvider({
+      generateImage: vi.fn().mockRejectedValue(
+        new OpenAIImageRequestError('Policy refusal', {
+          failureKind: 'refusal',
+          errorCode: 'content_policy_violation',
+        }),
+      ),
+    });
+    const telemetry = new GenerationProviderTelemetry(10, 0);
+
+    const result = await new ImageGenerationStage(storage, provider).execute({
+      bookId: 'book-1',
+      characterCard,
+      images: [image('cover', 'cover')],
+      namespace,
+      telemetry,
+    });
+
+    expect(result.failures).toMatchObject([{ failureKind: 'refusal', failureReason: 'refusal' }]);
+    expect(provider.generateImage).toHaveBeenCalledTimes(1);
+    expect(storage.saveImageAsset).not.toHaveBeenCalled();
+    expect(telemetry.snapshot().calls).toMatchObject([{ failureReason: 'refusal' }]);
   });
 
   it('counts a storage failure per entry without discarding successful siblings', async () => {

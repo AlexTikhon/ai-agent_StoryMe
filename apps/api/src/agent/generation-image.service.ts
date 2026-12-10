@@ -95,6 +95,9 @@ export class GenerationImageService {
     this.logger.log(
       `Image generation for book ${input.bookId}: ${generation.generatedCount} generated, ${classified.reusable.length} reused, ${generation.failedCount} failed, ${input.result.images.length} planned, characterReferenceAvailable=${characterReference !== undefined}, characterReferenceUsedForImages=${generation.usedCharacterReference}.`,
     );
+    const failureReason = generation.failures.some((failure) => failure.failureReason === 'refusal')
+      ? 'refusal'
+      : generation.failures[0]?.failureReason;
 
     return {
       imageGenerationResult: this.resultCollector.collectImageResult({
@@ -116,9 +119,7 @@ export class GenerationImageService {
       failedCount: generation.failedCount,
       attemptedImageCount: classified.toGenerate.length,
       imageDurationMs: Date.now() - startedAt,
-      ...(generation.failures[0]?.failureReason && {
-        failureReason: generation.failures[0].failureReason,
-      }),
+      ...(failureReason && { failureReason }),
     };
   }
 }

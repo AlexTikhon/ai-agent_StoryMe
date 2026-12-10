@@ -3374,6 +3374,26 @@ describe('BookDetailPage', () => {
       expect(attempt.queryByText(/6 provider calls/)).toBeNull();
     });
 
+    it('shows policy refusal guidance without the temporary failure message', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce(mockOk({ ...MOCK_BOOK, status: BookStatus.Failed }));
+      queueDiagnostics(
+        mockOk(
+          makeDiagnostics({
+            status: BookStatus.Failed,
+            latestAttempt: makeAttempt({
+              status: 'failed',
+              error: { code: 'GENERATION_REFUSAL', message: null, failedStep: AgentStep.ImageGen },
+            }),
+          }),
+        ),
+      );
+
+      render(<BookDetailPage />);
+
+      expect(await screen.findByText(/review the book inputs before regenerating/i)).toBeDefined();
+      expect(screen.queryByText(/try again later, or check diagnostics/i)).toBeNull();
+    });
+
     it('shows explicit unavailable states instead of falling back to the published usage', async () => {
       const cancelledBook: BookDto = { ...MOCK_BOOK, status: BookStatus.Cancelled };
       vi.mocked(fetch).mockResolvedValueOnce(mockOk(cancelledBook));

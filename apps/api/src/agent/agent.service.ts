@@ -4,6 +4,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { AgentStep, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { extendCorrelation } from '../common/correlation/correlation-context';
+import {
+  generationFailureCode,
+  isGenerationFailureError,
+  throwIfAborted,
+} from '../common/provider-execution';
 import { PrismaService } from '../database/prisma.service';
 import {
   CharacterReferenceStage,
@@ -21,6 +26,19 @@ import { GenerationPublicationService } from './generation-publication.service';
 import { GenerationResultCollector } from './generation-result.collector';
 import { GenerationResumeService } from './generation-resume.service';
 import { StoryQualityService } from './story-quality.service';
+
+function refusalOutcome(step: AgentStep): GenerationOutcome {
+  return {
+    status: 'failed',
+    completedStep: step,
+    failedStep: step,
+    failureReason: 'refusal',
+    errorCode: generationFailureCode('refusal'),
+    errorMessage: 'The AI provider declined this request under its content policy.',
+    bookUpdate: {},
+    agentLogs: [],
+  };
+}
 
 /** Thin deterministic workflow orchestrator for one claimed GenerationRun. */
 @Injectable()
@@ -78,47 +96,55 @@ export class AgentService {
     let skippedCharacterSheetGeneration = false;
 
     await this.execution.markStep(ctx, AgentStep.char_build);
-    if (resumePlan.canReuseCharacterProfile) {
-      skippedCharacterProfileGeneration = true;
-      if (resumePlan.priorSheet.status === 'valid') {
-        skippedCharacterSheetGeneration = resumePlan.priorCharacterProfile!.hasCharacterSheet;
-        charBuildResult = {
-          characterProfile: resumePlan.priorCharacterProfile!,
-          ...(resumePlan.priorSheet.key && { characterSheetKey: resumePlan.priorSheet.key }),
-          providerName: prepared.characterProviderName,
-          modelName: prepared.characterModelName,
-          durationMs: 0,
-        };
-        this.logger.log(
-          `Resuming book ${book.id}: reusing existing character profile${
-            skippedCharacterSheetGeneration ? ' and character sheet' : ''
-          } - skipping char_build generation.`,
-        );
+    try {
+      if (resumePlan.canReuseCharacterProfile) {
+        skippedCharacterProfileGeneration = true;
+        if (resumePlan.priorSheet.status === 'valid') {
+          skippedCharacterSheetGeneration = resumePlan.priorCharacterProfile!.hasCharacterSheet;
+          charBuildResult = {
+            characterProfile: resumePlan.priorCharacterProfile!,
+            ...(resumePlan.priorSheet.key && { characterSheetKey: resumePlan.priorSheet.key }),
+            providerName: prepared.characterProviderName,
+            modelName: prepared.characterModelName,
+            durationMs: 0,
+          };
+          this.logger.log(
+            `Resuming book ${book.id}: reusing existing character profile${
+              skippedCharacterSheetGeneration ? ' and character sheet' : ''
+            } - skipping char_build generation.`,
+          );
+        } else {
+          this.logger.warn(
+            `Book ${book.id} has a character profile but its saved character-sheet bytes are ${resumePlan.priorSheet.status} - regenerating only the character sheet.`,
+          );
+          const sheet = await this.characterStage.regenerateSheet({
+            bookId: book.id,
+            characterProfile: resumePlan.priorCharacterProfile!,
+            namespace: resumePlan.currentNamespace,
+            telemetry: prepared.providerTelemetry,
+            signal: ctx.signal,
+          });
+          charBuildResult = {
+            ...sheet,
+            providerName: prepared.characterProviderName,
+            modelName: prepared.characterModelName,
+          };
+        }
       } else {
-        this.logger.warn(
-          `Book ${book.id} has a character profile but its saved character-sheet bytes are ${resumePlan.priorSheet.status} - regenerating only the character sheet.`,
-        );
-        const sheet = await this.characterStage.regenerateSheet({
+        charBuildResult = await this.characterStage.execute({
           bookId: book.id,
-          characterProfile: resumePlan.priorCharacterProfile!,
+          input: resolvedInput,
           namespace: resumePlan.currentNamespace,
           telemetry: prepared.providerTelemetry,
           signal: ctx.signal,
         });
-        charBuildResult = {
-          ...sheet,
-          providerName: prepared.characterProviderName,
-          modelName: prepared.characterModelName,
-        };
       }
-    } else {
-      charBuildResult = await this.characterStage.execute({
-        bookId: book.id,
-        input: resolvedInput,
-        namespace: resumePlan.currentNamespace,
-        telemetry: prepared.providerTelemetry,
-        signal: ctx.signal,
-      });
+    } catch (error) {
+      throwIfAborted(ctx.signal);
+      if (isGenerationFailureError(error) && error.reason === 'refusal') {
+        return refusalOutcome(AgentStep.char_build);
+      }
+      throw error;
     }
 
     if (resumePlan.priorCharacterDegraded && skippedCharacterProfileGeneration)
@@ -229,6 +255,8 @@ export class AgentService {
       telemetry: prepared.providerTelemetry,
       signal: ctx.signal,
     });
+    throwIfAborted(ctx.signal);
+    if (imagePhase.failureReason === 'refusal') return refusalOutcome(AgentStep.image_gen);
 
     return this.publication.publish({
       book,

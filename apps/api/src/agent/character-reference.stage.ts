@@ -24,6 +24,7 @@ import { GenerationProviderTelemetry } from './generation-provider-telemetry';
 import type { GenerationStage } from './generation-stage';
 import {
   asGenerationFailure,
+  isGenerationFailureError,
   isProviderCancellationError,
   safeProviderFailureMessage,
   throwIfAborted,
@@ -222,7 +223,8 @@ export class CharacterReferenceStage implements GenerationStage<
     } catch (err) {
       throwIfAborted(signal);
       if (isProviderCancellationError(err)) throw err;
-      if (requirePersonalization) throw err;
+      if (requirePersonalization || (isGenerationFailureError(err) && err.reason === 'refusal'))
+        throw err;
       const sheetError = safeProviderFailureMessage(err);
       error = sheetError;
       this.logger.warn(
@@ -273,10 +275,11 @@ export class CharacterReferenceStage implements GenerationStage<
       throwIfAborted(signal);
       if (isProviderCancellationError(err)) throw err;
       if (
-        process.env['CHARACTER_FALLBACK_POLICY'] !== 'allow_degraded' &&
-        (this.imageProvider.providerName === 'openai' ||
-          this.profileProvider.providerName === 'openai' ||
-          characterProfile.hasReferencePhoto)
+        (isGenerationFailureError(err) && err.reason === 'refusal') ||
+        (process.env['CHARACTER_FALLBACK_POLICY'] !== 'allow_degraded' &&
+          (this.imageProvider.providerName === 'openai' ||
+            this.profileProvider.providerName === 'openai' ||
+            characterProfile.hasReferencePhoto))
       )
         throw err;
       const sheetError = safeProviderFailureMessage(err);

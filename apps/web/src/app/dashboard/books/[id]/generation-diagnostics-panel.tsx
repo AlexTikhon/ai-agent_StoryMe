@@ -183,7 +183,9 @@ function LatestAttemptSection({
           )}
           {attempt.error.message && <p>{attempt.error.message}</p>}
           <p className="mt-1 text-text-muted">
-            Try again later, or check diagnostics for more detail.
+            {attempt.error.code === 'GENERATION_REFUSAL'
+              ? 'The AI provider declined this request. Review the book inputs before regenerating.'
+              : 'Try again later, or check diagnostics for more detail.'}
           </p>
         </div>
       )}
