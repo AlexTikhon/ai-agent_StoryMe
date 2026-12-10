@@ -136,6 +136,7 @@ describe('BookGenerationService scheduling boundary', () => {
     prisma.generationRun.create.mockResolvedValue(makeRun());
     prisma.book.update.mockResolvedValue(makeBook({ status: 'char_build', activeRunId: 'run-1' }));
     prisma.outboxEvent.create.mockResolvedValue({} as never);
+    prisma.$queryRaw.mockResolvedValue([{ id: 'book-1' }]);
     prisma.$transaction.mockImplementation((callback: (tx: typeof prisma) => unknown) =>
       callback(prisma),
     );

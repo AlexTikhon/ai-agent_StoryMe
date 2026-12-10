@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HttpStatus } from '@nestjs/common';
 import { GenerationRunStatus, type Book, type Prisma } from '@prisma/client';
 import { PrismaService } from '../../src/database/prisma.service';
@@ -44,8 +44,9 @@ describe('Generation credit charging and refunds (Phase E2, real Postgres)', () 
   const generationRunCoordinator = new GenerationRunCoordinator(prisma, creditsService);
   const snapshotBackfill = new GenerationInputSnapshotBackfillService(prisma, {} as never);
   const rateLimiter = new RateLimiterService();
+  let admissionLimits: Record<string, number> = {};
   const generousConfig = {
-    get: (key: string) => (key === 'PRODUCT_MODE' ? 'demo' : 1_000_000),
+    get: (key: string) => (key === 'PRODUCT_MODE' ? 'demo' : (admissionLimits[key] ?? 1_000_000)),
   } as never;
   const booksService = new BooksService(
     prisma,
@@ -77,6 +78,7 @@ describe('Generation credit charging and refunds (Phase E2, real Postgres)', () 
   });
 
   afterEach(async () => {
+    admissionLimits = {};
     if (runIdsForOutboxCleanup.length > 0) {
       await prisma.outboxEvent.deleteMany({
         where: { aggregateId: { in: runIdsForOutboxCleanup } },
@@ -98,9 +100,13 @@ describe('Generation credit charging and refunds (Phase E2, real Postgres)', () 
       data: { email: `credit-charging-${randomUUID()}@example.test`, credits },
     });
     userIds.push(user.id);
+    return createBook(user.id, overrides);
+  }
+
+  function createBook(userId: string, overrides: Partial<Book> = {}): Promise<Book> {
     return prisma.book.create({
       data: {
-        userId: user.id,
+        userId,
         status: 'created',
         childName: 'Mia',
         childAge: 5,
@@ -136,6 +142,74 @@ describe('Generation credit charging and refunds (Phase E2, real Postgres)', () 
   }
 
   describe('Scheduling atomicity (BooksService.startGeneration/retryGeneration — the actual production methods)', () => {
+    it.each([
+      ['MAX_CONCURRENT_GENERATIONS_PER_USER', 'GENERATION_CONCURRENCY_LIMIT', HttpStatus.CONFLICT],
+      [
+        'MAX_GENERATIONS_PER_USER_PER_WINDOW',
+        'GENERATION_QUOTA_EXCEEDED',
+        HttpStatus.TOO_MANY_REQUESTS,
+      ],
+    ] as const)('serializes competing books at limit one for %s', async (limit, code, status) => {
+      admissionLimits = { [limit]: 1 };
+      for (let iteration = 0; iteration < 20; iteration++) {
+        const first = await createUserAndBook(3);
+        const second = await createBook(first.userId);
+        const results = await Promise.allSettled([
+          booksService.startGeneration(first.userId, first.id),
+          booksService.startGeneration(first.userId, second.id),
+        ]);
+        const runs = await prisma.generationRun.findMany({ where: { userId: first.userId } });
+        runIdsForOutboxCleanup.push(...runs.map((run) => run.id));
+
+        expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+        expect(results).toContainEqual({
+          status: 'rejected',
+          reason: expect.objectContaining({ status, response: expect.objectContaining({ code }) }),
+        });
+        expect(runs).toHaveLength(1);
+      }
+    });
+
+    it('schedules another owner while the first owner is waiting on its admission lock', async () => {
+      admissionLimits = { MAX_CONCURRENT_GENERATIONS_PER_USER: 1 };
+      const first = await createUserAndBook(3);
+      const second = await createUserAndBook(3);
+      let blocked: ReturnType<typeof booksService.startGeneration> | undefined;
+
+      try {
+        await prisma.$transaction(
+          async (tx) => {
+            await tx.$queryRaw`SELECT id FROM users WHERE id = ${first.userId}::uuid FOR NO KEY UPDATE`;
+            blocked = booksService.startGeneration(first.userId, first.id);
+            await vi.waitFor(
+              async () => {
+                const waiting = await tx.$queryRaw<{ pid: number }[]>`
+              SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                AND query LIKE 'SELECT id FROM users WHERE id = %FOR NO KEY UPDATE'
+            `;
+                expect(waiting).toHaveLength(1);
+              },
+              { timeout: 2_000 },
+            );
+            await expect(
+              booksService.startGeneration(second.userId, second.id),
+            ).resolves.toMatchObject({
+              book: { status: 'char_build' },
+            });
+          },
+          { timeout: 10_000 },
+        );
+        await expect(blocked).resolves.toMatchObject({ book: { status: 'char_build' } });
+      } finally {
+        await blocked?.catch(() => undefined);
+        const runs = await prisma.generationRun.findMany({
+          where: { userId: { in: [first.userId, second.userId] } },
+        });
+        runIdsForOutboxCleanup.push(...runs.map((run) => run.id));
+      }
+    });
+
     it('commits the GenerationRun, the Book transition, the OutboxEvent, and the debit together', async () => {
       const book = await createUserAndBook(3);
 

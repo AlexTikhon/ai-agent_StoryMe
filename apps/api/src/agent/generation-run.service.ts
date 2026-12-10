@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { GenerationRunStatus, type GenerationRun } from '@prisma/client';
+import { GenerationRunStatus, type GenerationRun, type Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { GenerationControlError } from '../common/provider-execution';
 
@@ -54,16 +54,20 @@ export class GenerationRunService {
     });
   }
 
-  /** Number of runs currently queued/running for `userId`, across every one of their books — the authoritative source for the per-user concurrent-generation cap (BooksService.assertGenerationAllowed). */
-  countActiveForUser(userId: string): Promise<number> {
-    return this.prisma.generationRun.count({
+  /** Number of runs currently queued/running for `userId`, across every one of their books. */
+  countActiveForUser(userId: string, tx: Prisma.TransactionClient = this.prisma): Promise<number> {
+    return tx.generationRun.count({
       where: { userId, status: { in: [GenerationRunStatus.queued, GenerationRunStatus.running] } },
     });
   }
 
   /** Number of runs created for `userId` since `since` — the authoritative source for the per-user rolling-window generation cap. */
-  countCreatedForUserSince(userId: string, since: Date): Promise<number> {
-    return this.prisma.generationRun.count({
+  countCreatedForUserSince(
+    userId: string,
+    since: Date,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<number> {
+    return tx.generationRun.count({
       where: { userId, createdAt: { gte: since } },
     });
   }

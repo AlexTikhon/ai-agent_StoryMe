@@ -369,6 +369,7 @@ describe('BooksService', () => {
 
   beforeEach(() => {
     prisma = createMockPrisma();
+    prisma.$queryRaw.mockResolvedValue([{ id: 'b-1' }]);
     // Interactive-transaction test double: runs the callback against the
     // same mocked model methods the rest of the suite already configures, so
     // `tx.generationRun.create`/`tx.book.update`/`tx.outboxEvent.create`
@@ -1158,10 +1159,11 @@ describe('BooksService', () => {
           GENERATION_GUARD_ENV.GLOBAL_GENERATION_CIRCUIT_WINDOW_MS,
           GENERATION_GUARD_ENV.GLOBAL_GENERATION_CIRCUIT_MAX_PER_WINDOW,
         );
-        expect(generationRunService.countActiveForUser).toHaveBeenCalledWith('u-1');
+        expect(generationRunService.countActiveForUser).toHaveBeenCalledWith('u-1', prisma);
         expect(generationRunService.countCreatedForUserSince).toHaveBeenCalledWith(
           'u-1',
           expect.any(Date),
+          prisma,
         );
       });
     });

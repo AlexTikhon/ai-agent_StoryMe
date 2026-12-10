@@ -140,7 +140,7 @@ export class BookGenerationService {
     if (book.activePageImageRevisionId) {
       throw new ConflictException('A page illustration is already being regenerated');
     }
-    await this.assertGenerationAllowed(userId);
+    await this.assertGenerationCapacity();
 
     const updated = await this.createRunAndSchedule({
       book,
@@ -166,7 +166,7 @@ export class BookGenerationService {
     if (book.activePageImageRevisionId) {
       throw new ConflictException('A page illustration is already being regenerated');
     }
-    await this.assertGenerationAllowed(userId);
+    await this.assertGenerationCapacity();
 
     const priorRun = await this.generationRunService.findLatestForBook(bookId);
     if (!priorRun) {
@@ -219,7 +219,7 @@ export class BookGenerationService {
     if (book.activePageImageRevisionId) {
       throw new ConflictException('A page illustration is already being regenerated');
     }
-    await this.assertGenerationAllowed(userId);
+    await this.assertGenerationCapacity();
 
     const updated = await this.createRunAndSchedule({
       book,
@@ -346,7 +346,7 @@ export class BookGenerationService {
     }
   }
 
-  private async assertGenerationAllowed(userId: string): Promise<void> {
+  private async assertGenerationCapacity(): Promise<void> {
     const circuitWindowMs = this.config.get('GLOBAL_GENERATION_CIRCUIT_WINDOW_MS', {
       infer: true,
     });
@@ -365,9 +365,14 @@ export class BookGenerationService {
         code: 'GENERATION_CAPACITY_EXCEEDED',
       });
     }
+  }
 
+  private async assertUserGenerationLimits(
+    tx: Prisma.TransactionClient,
+    userId: string,
+  ): Promise<void> {
     const maxConcurrent = this.config.get('MAX_CONCURRENT_GENERATIONS_PER_USER', { infer: true });
-    if ((await this.generationRunService.countActiveForUser(userId)) >= maxConcurrent) {
+    if ((await this.generationRunService.countActiveForUser(userId, tx)) >= maxConcurrent) {
       throw new ConflictException({
         error: 'You already have the maximum number of books generating at once',
         message: 'You already have the maximum number of books generating at once',
@@ -380,6 +385,7 @@ export class BookGenerationService {
     const windowCount = await this.generationRunService.countCreatedForUserSince(
       userId,
       new Date(Date.now() - windowMs),
+      tx,
     );
     if (windowCount >= maxPerWindow) {
       throw new HttpException(
@@ -426,59 +432,82 @@ export class BookGenerationService {
 
     let created: { book: Book; run: GenerationRun };
     try {
-      created = await this.prisma.$transaction(async (tx) => {
-        const run = await tx.generationRun.create({
-          data: {
-            bookId: params.book.id,
-            userId: params.book.userId,
-            kind: params.kind,
-            inputSnapshot: params.inputSnapshot as unknown as Prisma.InputJsonValue,
-            inputHash,
-            executionAuthorization: JSON.parse(
-              JSON.stringify(authorization),
-            ) as Prisma.InputJsonValue,
-            queueExpiresAt: new Date(Date.now() + queueWaitMs),
-            ...(params.retryOfRunId && { retryOfRunId: params.retryOfRunId }),
-          },
-        });
-        if (this.config.get('PRODUCT_MODE', { infer: true }) === 'demo') {
-          await this.creditsService.deductInTransaction(tx, {
-            userId: params.book.userId,
-            amount: GENERATION_CREDIT_COST,
-            reason: 'book_creation',
-            bookId: params.book.id,
-            idempotencyKey: generationChargeIdempotencyKey(run.id),
-          });
-        }
-        const updatedBook = await tx.book.update({
-          where: {
-            id: params.book.id,
-            status: params.fromStatus,
-            deletedAt: null,
-            activePageImageRevisionId: null,
-          },
-          data: {
-            status: GENERATION_STARTED_STATUS,
-            activeRunId: run.id,
-            failedStep: null,
-            errorMessage: null,
-            ...(params.isRetry && { retryCount: { increment: 1 } }),
-          },
-        });
-        await tx.outboxEvent.create({
-          data: {
-            aggregateType: 'generation_run',
-            aggregateId: run.id,
-            eventType: 'run_queued',
-            payload: {
+      created = await this.prisma.$transaction(
+        async (tx) => {
+          // Terminal run transitions and page-image scheduling lock the book before
+          // updating owner credits. Lock only an idle book so scheduling cannot wait
+          // on a live run's unique-index entry while holding that book lock.
+          const [idleBook] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT book.id FROM books book
+          WHERE book.id = ${params.book.id}::uuid AND book.user_id = ${params.book.userId}::uuid
+            AND book.status = ${params.fromStatus}::"BookStatus" AND book.deleted_at IS NULL
+            AND book.active_run_id IS NULL AND book.active_page_image_revision_id IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM generation_runs run
+              WHERE run.book_id = book.id AND run.status IN ('queued', 'running')
+            )
+          FOR NO KEY UPDATE OF book
+        `;
+          if (!idleBook) throw new ConflictException(params.conflictMessage);
+
+          // Serialize admissions for this owner without conflicting with FK key-share locks.
+          await tx.$queryRaw`SELECT id FROM users WHERE id = ${params.book.userId}::uuid FOR NO KEY UPDATE`;
+          await this.assertUserGenerationLimits(tx, params.book.userId);
+
+          const run = await tx.generationRun.create({
+            data: {
               bookId: params.book.id,
-              runId: run.id,
-              ...(requestId && { requestId }),
-            } as unknown as Prisma.InputJsonValue,
-          },
-        });
-        return { book: updatedBook, run };
-      });
+              userId: params.book.userId,
+              kind: params.kind,
+              inputSnapshot: params.inputSnapshot as unknown as Prisma.InputJsonValue,
+              inputHash,
+              executionAuthorization: JSON.parse(
+                JSON.stringify(authorization),
+              ) as Prisma.InputJsonValue,
+              queueExpiresAt: new Date(Date.now() + queueWaitMs),
+              ...(params.retryOfRunId && { retryOfRunId: params.retryOfRunId }),
+            },
+          });
+          if (this.config.get('PRODUCT_MODE', { infer: true }) === 'demo') {
+            await this.creditsService.deductInTransaction(tx, {
+              userId: params.book.userId,
+              amount: GENERATION_CREDIT_COST,
+              reason: 'book_creation',
+              bookId: params.book.id,
+              idempotencyKey: generationChargeIdempotencyKey(run.id),
+            });
+          }
+          const updatedBook = await tx.book.update({
+            where: {
+              id: params.book.id,
+              status: params.fromStatus,
+              deletedAt: null,
+              activePageImageRevisionId: null,
+            },
+            data: {
+              status: GENERATION_STARTED_STATUS,
+              activeRunId: run.id,
+              failedStep: null,
+              errorMessage: null,
+              ...(params.isRetry && { retryCount: { increment: 1 } }),
+            },
+          });
+          await tx.outboxEvent.create({
+            data: {
+              aggregateType: 'generation_run',
+              aggregateId: run.id,
+              eventType: 'run_queued',
+              payload: {
+                bookId: params.book.id,
+                runId: run.id,
+                ...(requestId && { requestId }),
+              } as unknown as Prisma.InputJsonValue,
+            },
+          });
+          return { book: updatedBook, run };
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+      );
     } catch (err) {
       if (isOneActiveRunViolation(err) || isRecordNotFound(err)) {
         throw new ConflictException(params.conflictMessage);
