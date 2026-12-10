@@ -58,7 +58,7 @@ describe('canonical visual prompt flow', () => {
     });
 
     expect(PROMPT_VERSIONS).toEqual({
-      characterProfile: 'character-profile-v2',
+      characterProfile: 'character-profile-v3',
       story: 'story-v3',
       storyRepair: 'story-repair-v2',
       characterReference: 'character-reference-v3',

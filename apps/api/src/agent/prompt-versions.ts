@@ -1,6 +1,6 @@
 /** Source-controlled versions for each materially different AI prompt. */
 export const PROMPT_VERSIONS = {
-  characterProfile: 'character-profile-v2',
+  characterProfile: 'character-profile-v3',
   story: 'story-v3',
   storyRepair: 'story-repair-v2',
   characterReference: 'character-reference-v3',

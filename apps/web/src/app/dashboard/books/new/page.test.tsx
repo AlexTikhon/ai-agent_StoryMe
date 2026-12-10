@@ -381,6 +381,7 @@ describe('NewBookPage wizard', () => {
 
     const fileInput = screen.getByLabelText(/child's photo/i);
     expect(fileInput.className).toContain('sr-only');
+    expect(fileInput).toHaveAccessibleDescription(/configured AI provider may process the photo/i);
 
     const file = new File(['fake-bytes'], 'oliver.jpg', { type: 'image/jpeg' });
     await user.upload(fileInput, file);

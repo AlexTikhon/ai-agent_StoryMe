@@ -289,8 +289,8 @@ function StepChild({ values, onChange, onNext }: StepChildProps) {
             Child&apos;s photo <span className="text-text-muted">(optional)</span>
           </label>
           <p id="child-photo-help" className="text-xs leading-relaxed text-text-muted">
-            Used only as inspiration for a stylized, illustrated storybook character — never placed
-            directly in the book. JPG, PNG, or WEBP, up to 5MB.
+            The configured AI provider may process the photo to inspire a stylized character. The
+            photo itself never appears in the book. JPG, PNG, or WEBP, up to 5MB.
           </p>
           {photoPreviewUrl ? (
             <div className="mt-1 flex items-center gap-3 rounded-xl border border-border-subtle bg-bg-subtle p-3">

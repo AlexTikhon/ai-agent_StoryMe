@@ -5,6 +5,7 @@ import {
   buildCharacterProfileMessageContent,
 } from './openai-character-profile-provider';
 import type { CharacterProfileInput } from './character-profile-provider';
+import { PROMPT_SPECS } from './prompt-specs';
 
 function makeInput(overrides: Partial<CharacterProfileInput> = {}): CharacterProfileInput {
   return {
@@ -85,6 +86,21 @@ describe('buildCharacterProfileMessageContent', () => {
 });
 
 describe('OpenAICharacterProfileProvider', () => {
+  it.each([
+    ['text', undefined],
+    ['vision', { base64: 'Zml4dHVyZQ==', contentType: 'image/png' } as const],
+  ] as const)(
+    `snapshots the %s profile prompt (${PROMPT_SPECS.characterProfile.version}). Bump the prompt version in prompt-specs.ts (via prompt-versions.ts) for intended text changes.`,
+    async (_mode, photo) => {
+      const fetchImpl = makeFetchOk(JSON.stringify(makeValidLlmPayload()));
+      const provider = new OpenAICharacterProfileProvider({ apiKey: 'sk-test', fetchImpl });
+      await provider.buildProfile(makeInput(photo ? { photo } : {}));
+
+      const { messages } = JSON.parse(fetchImpl.mock.calls[0]![1].body as string);
+      expect(messages).toMatchSnapshot();
+    },
+  );
+
   it('throws when constructed without an apiKey', () => {
     expect(() => new OpenAICharacterProfileProvider({ apiKey: '' })).toThrow(
       CharacterProfileProviderError,
@@ -133,14 +149,25 @@ describe('OpenAICharacterProfileProvider', () => {
     );
   });
 
-  it('sets hasReferencePhoto true when a photo was supplied', async () => {
+  it('sends the photo without child context and restores the name and age locally', async () => {
     const fetchImpl = makeFetchOk(JSON.stringify(makeValidLlmPayload()));
     const provider = new OpenAICharacterProfileProvider({ apiKey: 'sk-test', fetchImpl });
 
     const result = await provider.buildProfile(
-      makeInput({ photo: { base64: 'ZmFrZS1ieXRlcw==', contentType: 'image/jpeg' } }),
+      makeInput({
+        childName: 'FictionalNameForVisionTest',
+        childAge: 7,
+        theme: 'FictionalNameForVisionTest in space',
+        photo: { base64: 'ZmFrZS1ieXRlcw==', contentType: 'image/jpeg' },
+      }),
     );
 
+    const body = fetchImpl.mock.calls[0]![1].body as string;
+    expect(body).toContain('data:image/jpeg;base64,ZmFrZS1ieXRlcw==');
+    expect(body).not.toContain('FictionalNameForVisionTest');
+    expect(body).not.toMatch(/childName|childAge|USER-PROVIDED CHILD CONTEXT/);
+    expect(result.childName).toBe('FictionalNameForVisionTest');
+    expect(result.age).toBe(7);
     expect(result.hasReferencePhoto).toBe(true);
   });
 
