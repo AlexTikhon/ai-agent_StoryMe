@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_STORAGE_OPERATION_TIMEOUT_MS } from '../storage/cloud-storage-operation';
 
 /**
  * All required + optional environment variables validated at startup.
@@ -215,6 +216,12 @@ export const envSchema = z
 
     // PDF storage
     PDF_STORAGE_DRIVER: z.enum(['local', 's3', 'r2']).default('local'),
+    STORAGE_OPERATION_TIMEOUT_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(2147483647)
+      .default(DEFAULT_STORAGE_OPERATION_TIMEOUT_MS),
     PDF_STORAGE_BUCKET: z.string().optional(),
     PDF_STORAGE_REGION: z.string().optional(),
     PDF_STORAGE_ENDPOINT: z.string().url().optional(),

@@ -216,15 +216,19 @@ describe('GenerationInputSnapshotBackfillService', () => {
 
   it('migrates a legacy snapshot with a photo: reads the original bytes, computes sha256/size, and writes an immutable versioned copy under a fresh key (never the original)', async () => {
     imageAssetStorage.getImageAsset.mockResolvedValue(PHOTO_BYTES);
+    const { signal } = new AbortController();
 
-    const result = await service.normalize({
-      id: 'run-1',
-      bookId: 'b-1',
-      inputSnapshot: PRE_PHASE_A_SNAPSHOT_WITH_PHOTO,
-      inputHash: 'stale-legacy-hash',
-    });
+    const result = await service.normalize(
+      {
+        id: 'run-1',
+        bookId: 'b-1',
+        inputSnapshot: PRE_PHASE_A_SNAPSHOT_WITH_PHOTO,
+        inputHash: 'stale-legacy-hash',
+      },
+      signal,
+    );
 
-    expect(imageAssetStorage.getImageAsset).toHaveBeenCalledWith('b-1/child-photo-legacy');
+    expect(imageAssetStorage.getImageAsset).toHaveBeenCalledWith('b-1/child-photo-legacy', signal);
     const { childPhoto } = result.snapshot;
     expect(childPhoto).not.toBeNull();
     expect(childPhoto!.assetKey).not.toBe('b-1/child-photo-legacy');
@@ -236,6 +240,7 @@ describe('GenerationInputSnapshotBackfillService', () => {
       childPhoto!.assetKey,
       PHOTO_BYTES,
       'image/jpeg',
+      signal,
     );
     expect(prisma.generationRun.updateMany).toHaveBeenCalledWith({
       where: { id: 'run-1', inputSnapshot: { equals: PRE_PHASE_A_SNAPSHOT_WITH_PHOTO } },

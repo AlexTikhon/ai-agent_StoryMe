@@ -152,42 +152,12 @@ export class GenerationQueueProcessor extends WorkerHost {
     }
     extendCorrelation({ fence: claimed.fencingVersion });
 
-    let normalized;
-    try {
-      normalized = await this.snapshotBackfill.normalize(claimed);
-    } catch (err) {
-      if (!(err instanceof InvalidGenerationInputSnapshotError)) throw err;
-      this.logger.error(
-        `Run ${claimed.id} (book ${claimed.bookId}) has a permanently malformed input_snapshot — finalizing as invalid without any BullMQ retry: ${err.message}`,
-      );
-      const result = await this.generationRunCoordinator.failInvalidSnapshot(
-        { runId: claimed.id, bookId: claimed.bookId, fencingVersion: claimed.fencingVersion },
-        INVALID_SNAPSHOT_PUBLIC_MESSAGE,
-      );
-      if (result === 'book_mirror_mismatch') {
-        // A broken mirror invariant is not the same permanent, non-retryable
-        // condition the invalid snapshot itself is — thrown so BullMQ treats
-        // this delivery as failed (retry/backoff, then the exhausted-retries
-        // backstop) instead of silently completing it.
-        throw new GenerationRunMirrorInvariantError(claimed.id, claimed.bookId);
-      }
-      return;
-    }
-
-    const abortController = new AbortController();
-    const ctx: GenerationExecutionContext = {
-      executionAuthorization: claimed.executionAuthorization,
+    const claimRef = {
       runId: claimed.id,
       bookId: claimed.bookId,
       fencingVersion: claimed.fencingVersion,
-      // The pair normalize() returns, never claimed.inputHash directly — a
-      // migrated legacy run's stored inputHash column can be stale relative
-      // to its (just-migrated) inputSnapshot; see
-      // GenerationInputSnapshotBackfillService's own doc comment.
-      inputHash: normalized.inputHash,
-      inputSnapshot: normalized.snapshot,
-      signal: abortController.signal,
     };
+    const abortController = new AbortController();
 
     const heartbeatIntervalMs = Math.max(
       250,
@@ -216,15 +186,15 @@ export class GenerationQueueProcessor extends WorkerHost {
       );
     const heartbeat = setInterval(() => {
       this.generationRunService
-        .heartbeat(ctx.runId, token, ctx.fencingVersion, leaseMs)
+        .heartbeat(claimRef.runId, token, claimRef.fencingVersion, leaseMs)
         .then(async (stillOwned) => {
           if (!stillOwned && !abortController.signal.aborted) {
             const reason = await this.generationRunService.classifyOwnershipLoss(
-              ctx.runId,
-              ctx.fencingVersion,
+              claimRef.runId,
+              claimRef.fencingVersion,
             );
             this.logger.warn(
-              `Run ${ctx.runId} (book ${ctx.bookId}) heartbeat found it superseded by a newer delivery — signaling cancellation to the running pipeline.`,
+              `Run ${claimRef.runId} (book ${claimRef.bookId}) heartbeat found it superseded by a newer delivery — signaling cancellation to the running pipeline.`,
             );
             abortController.abort(
               new GenerationControlError(reason, 'Generation ownership ended durably.'),
@@ -233,7 +203,7 @@ export class GenerationQueueProcessor extends WorkerHost {
         })
         .catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
-          this.logger.error(`Heartbeat failed for run ${ctx.runId}: ${message}`);
+          this.logger.error(`Heartbeat failed for run ${claimRef.runId}: ${message}`);
           abortController.abort(
             new GenerationControlError(
               'ownership_uncertain',
@@ -246,6 +216,17 @@ export class GenerationQueueProcessor extends WorkerHost {
     heartbeat.unref?.();
 
     try {
+      abortController.signal.throwIfAborted();
+      const normalized = await this.snapshotBackfill.normalize(claimed, abortController.signal);
+      abortController.signal.throwIfAborted();
+      const ctx: GenerationExecutionContext = {
+        ...claimRef,
+        executionAuthorization: claimed.executionAuthorization,
+        // A legacy run's stored inputHash can differ from its normalized snapshot.
+        inputHash: normalized.inputHash,
+        inputSnapshot: normalized.snapshot,
+        signal: abortController.signal,
+      };
       await this.booksService.runGenerationPipeline(ctx);
       const abortReason = abortController.signal.reason;
       if (
@@ -255,16 +236,23 @@ export class GenerationQueueProcessor extends WorkerHost {
         throw abortReason;
       }
       await this.generationRunService.assertQueueCompletionConsistent(
-        ctx.runId,
-        ctx.fencingVersion,
+        claimRef.runId,
+        claimRef.fencingVersion,
       );
     } catch (error) {
+      const abortReason = abortController.signal.reason;
+      if (
+        isGenerationControlError(abortReason) &&
+        (abortReason.reason === 'deadline' || abortReason.reason === 'ownership_uncertain')
+      ) {
+        error = abortReason;
+      }
       if (isGenerationControlError(error) && error.reason === 'deadline') {
         const finalized = await this.generationRunCoordinator.failAbandoned(
           {
-            runId: ctx.runId,
-            bookId: ctx.bookId,
-            fencingVersion: ctx.fencingVersion,
+            runId: claimRef.runId,
+            bookId: claimRef.bookId,
+            fencingVersion: claimRef.fencingVersion,
             fromStatus: 'running',
           },
           {
@@ -273,6 +261,19 @@ export class GenerationQueueProcessor extends WorkerHost {
           },
         );
         if (finalized === 'applied' || finalized === 'stale_fence') return;
+      }
+      if (error instanceof InvalidGenerationInputSnapshotError) {
+        this.logger.error(
+          `Run ${claimed.id} (book ${claimed.bookId}) has a permanently malformed input_snapshot — finalizing as invalid without any BullMQ retry: ${error.message}`,
+        );
+        const result = await this.generationRunCoordinator.failInvalidSnapshot(
+          claimRef,
+          INVALID_SNAPSHOT_PUBLIC_MESSAGE,
+        );
+        if (result === 'book_mirror_mismatch') {
+          throw new GenerationRunMirrorInvariantError(claimed.id, claimed.bookId);
+        }
+        return;
       }
       throw error;
     } finally {

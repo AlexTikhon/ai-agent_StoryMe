@@ -57,7 +57,7 @@ export class GenerationImageService {
   }): Promise<GenerationImagePhaseResult> {
     const startedAt = Date.now();
     const { reference: characterReference, loadError: characterReferenceLoadError } =
-      await this.referenceStage.loadReference(input.bookId, input.characterSheetKey);
+      await this.referenceStage.loadReference(input.bookId, input.characterSheetKey, input.signal);
     if (characterReference && input.characterSheetKey)
       await input.telemetry.stored(
         'character_sheet',
@@ -73,6 +73,7 @@ export class GenerationImageService {
       (label, key, bytes) => input.telemetry.stored(label, key, bytes),
       input.expectedHashes,
       input.sourceKeys,
+      input.signal,
     );
 
     if (classified.reusable.length > 0) {

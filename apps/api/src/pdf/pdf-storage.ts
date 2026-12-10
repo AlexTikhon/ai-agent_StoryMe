@@ -1,6 +1,12 @@
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
+import { throwIfAborted } from '../common/provider-execution';
+import {
+  cloudBodyToBuffer,
+  cloudStorageOperation,
+  DEFAULT_STORAGE_OPERATION_TIMEOUT_MS,
+} from '../storage/cloud-storage-operation';
 import {
   S3Client,
   PutObjectCommand,
@@ -48,7 +54,7 @@ export interface PdfStorage {
   savePreviewPdf(bookId: string, buffer: Buffer): Promise<{ url: string; path?: string }>;
   getPreviewPdf(bookId: string): Promise<PreviewPdfResult | null>;
   /** Cheap existence check that avoids reading the file into memory. */
-  previewPdfExists(bookId: string): Promise<boolean>;
+  previewPdfExists(bookId: string, signal?: AbortSignal): Promise<boolean>;
   /**
    * Claim-scoped counterparts to the three legacy methods above (Phase B,
    * Slice B2 — see claimPreviewPdfKey below). Not yet called by any
@@ -61,12 +67,17 @@ export interface PdfStorage {
     bookId: string,
     namespace: ClaimArtifactNamespace,
     buffer: Buffer,
+    signal?: AbortSignal,
   ): Promise<{ url: string; path?: string }>;
   getClaimPreviewPdf(
     bookId: string,
     namespace: ClaimArtifactNamespace,
   ): Promise<PreviewPdfResult | null>;
-  claimPreviewPdfExists(bookId: string, namespace: ClaimArtifactNamespace): Promise<boolean>;
+  claimPreviewPdfExists(
+    bookId: string,
+    namespace: ClaimArtifactNamespace,
+    signal?: AbortSignal,
+  ): Promise<boolean>;
   /**
    * Idempotently removes one exact claim PDF. A missing object is success; any
    * other failure propagates. Callers verify with claimPreviewPdfExists.
@@ -127,9 +138,14 @@ export class LocalPdfStorage implements PdfStorage {
     return join(this.root, ...claimPreviewPdfKey(bookId, namespace).split('/'));
   }
 
-  private async writePdfFile(path: string, buffer: Buffer): Promise<{ path: string }> {
+  private async writePdfFile(
+    path: string,
+    buffer: Buffer,
+    signal?: AbortSignal,
+  ): Promise<{ path: string }> {
+    throwIfAborted(signal);
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, buffer);
+    await writeFile(path, buffer, { signal });
     return { path };
   }
 
@@ -150,7 +166,8 @@ export class LocalPdfStorage implements PdfStorage {
     return this.readPdfFile(this.legacyPath(bookId), `storyme-preview-${bookId}.pdf`);
   }
 
-  async previewPdfExists(bookId: string): Promise<boolean> {
+  async previewPdfExists(bookId: string, signal?: AbortSignal): Promise<boolean> {
+    throwIfAborted(signal);
     validateBookId(bookId);
     return existsSync(this.legacyPath(bookId));
   }
@@ -159,9 +176,10 @@ export class LocalPdfStorage implements PdfStorage {
     bookId: string,
     namespace: ClaimArtifactNamespace,
     buffer: Buffer,
+    signal?: AbortSignal,
   ): Promise<{ url: string; path?: string }> {
     const key = claimPreviewPdfKey(bookId, namespace);
-    const { path } = await this.writePdfFile(this.claimPath(bookId, namespace), buffer);
+    const { path } = await this.writePdfFile(this.claimPath(bookId, namespace), buffer, signal);
     return { url: `/files/${key}`, path };
   }
 
@@ -172,7 +190,12 @@ export class LocalPdfStorage implements PdfStorage {
     return this.readPdfFile(this.claimPath(bookId, namespace), `storyme-preview-${bookId}.pdf`);
   }
 
-  async claimPreviewPdfExists(bookId: string, namespace: ClaimArtifactNamespace): Promise<boolean> {
+  async claimPreviewPdfExists(
+    bookId: string,
+    namespace: ClaimArtifactNamespace,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    throwIfAborted(signal);
     return existsSync(this.claimPath(bookId, namespace));
   }
 
@@ -203,6 +226,7 @@ export interface CloudPdfStorageConfig {
   driver: 's3' | 'r2';
   bucket: string;
   region: string;
+  operationTimeoutMs?: number;
   endpoint?: string;
   accessKeyId: string;
   secretAccessKey: string;
@@ -250,10 +274,11 @@ export async function publishedPreviewPdfExists(
   storage: PdfStorage,
   bookId: string,
   namespace: PublishedPdfNamespace,
+  ...options: [signal?: AbortSignal]
 ): Promise<boolean> {
   if (namespace.kind === 'not_ready') return false;
-  if (namespace.kind === 'legacy') return storage.previewPdfExists(bookId);
-  return storage.claimPreviewPdfExists(bookId, namespace);
+  if (namespace.kind === 'legacy') return storage.previewPdfExists(bookId, ...options);
+  return storage.claimPreviewPdfExists(bookId, namespace, ...options);
 }
 
 /** True for the S3-shaped "object not found" errors returned by GetObject/HeadObject. */
@@ -265,19 +290,6 @@ function isNotFoundError(err: unknown): boolean {
   return statusCode === 404;
 }
 
-/** GetObject's Body is a Node.js Readable augmented with SDK helpers; normalize to a Buffer. */
-async function bodyToBuffer(body: unknown): Promise<Buffer> {
-  const withByteArray = body as { transformToByteArray?: () => Promise<Uint8Array> };
-  if (typeof withByteArray.transformToByteArray === 'function') {
-    return Buffer.from(await withByteArray.transformToByteArray());
-  }
-  const chunks: Buffer[] = [];
-  for await (const chunk of body as AsyncIterable<Buffer | Uint8Array>) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-}
-
 /**
  * S3-compatible object storage driver (AWS S3 or Cloudflare R2). Object layout:
  * previews/<bookId>/storyme-preview-<bookId>.pdf
@@ -286,10 +298,12 @@ export class CloudPdfStorage implements PdfStorage {
   readonly driver: 's3' | 'r2';
   private readonly client: S3Client;
   private readonly bucket: string;
+  private readonly operationTimeoutMs: number;
 
   constructor(config: CloudPdfStorageConfig) {
     this.driver = config.driver;
     this.bucket = config.bucket;
+    this.operationTimeoutMs = config.operationTimeoutMs ?? DEFAULT_STORAGE_OPERATION_TIMEOUT_MS;
     this.client = new S3Client({
       region: config.region,
       ...(config.endpoint ? { endpoint: config.endpoint } : {}),
@@ -301,33 +315,45 @@ export class CloudPdfStorage implements PdfStorage {
     });
   }
 
-  private async putPdfObject(key: string, buffer: Buffer): Promise<void> {
-    await this.client.send(
-      new PutObjectCommand({
-        Bucket: this.bucket,
-        Key: key,
-        Body: buffer,
-        ContentType: 'application/pdf',
-      }),
+  private async putPdfObject(key: string, buffer: Buffer, signal?: AbortSignal): Promise<void> {
+    await cloudStorageOperation(this.operationTimeoutMs, signal, (abortSignal) =>
+      this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: buffer,
+          ContentType: 'application/pdf',
+        }),
+        { abortSignal },
+      ),
     );
   }
 
   private async getPdfObject(key: string, filename: string): Promise<PreviewPdfResult | null> {
     try {
-      const result = await this.client.send(
-        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      return await cloudStorageOperation(
+        this.operationTimeoutMs,
+        undefined,
+        async (abortSignal) => {
+          const result = await this.client.send(
+            new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+            { abortSignal },
+          );
+          const buffer = await cloudBodyToBuffer(result.Body, abortSignal);
+          return { buffer, contentType: 'application/pdf', filename };
+        },
       );
-      const buffer = await bodyToBuffer(result.Body);
-      return { buffer, contentType: 'application/pdf', filename };
     } catch (err) {
       if (isNotFoundError(err)) return null;
       throw err;
     }
   }
 
-  private async pdfObjectExists(key: string): Promise<boolean> {
+  private async pdfObjectExists(key: string, signal?: AbortSignal): Promise<boolean> {
     try {
-      await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+      await cloudStorageOperation(this.operationTimeoutMs, signal, (abortSignal) =>
+        this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal }),
+      );
       return true;
     } catch (err) {
       if (isNotFoundError(err)) return false;
@@ -347,18 +373,19 @@ export class CloudPdfStorage implements PdfStorage {
     return this.getPdfObject(objectKey(bookId), `storyme-preview-${bookId}.pdf`);
   }
 
-  async previewPdfExists(bookId: string): Promise<boolean> {
+  async previewPdfExists(bookId: string, signal?: AbortSignal): Promise<boolean> {
     validateBookId(bookId);
-    return this.pdfObjectExists(objectKey(bookId));
+    return this.pdfObjectExists(objectKey(bookId), signal);
   }
 
   async saveClaimPreviewPdf(
     bookId: string,
     namespace: ClaimArtifactNamespace,
     buffer: Buffer,
+    signal?: AbortSignal,
   ): Promise<{ url: string; path?: string }> {
     const key = claimPreviewPdfKey(bookId, namespace);
-    await this.putPdfObject(key, buffer);
+    await this.putPdfObject(key, buffer, signal);
     return { url: key };
   }
 
@@ -370,8 +397,12 @@ export class CloudPdfStorage implements PdfStorage {
     return this.getPdfObject(key, `storyme-preview-${bookId}.pdf`);
   }
 
-  async claimPreviewPdfExists(bookId: string, namespace: ClaimArtifactNamespace): Promise<boolean> {
-    return this.pdfObjectExists(claimPreviewPdfKey(bookId, namespace));
+  async claimPreviewPdfExists(
+    bookId: string,
+    namespace: ClaimArtifactNamespace,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    return this.pdfObjectExists(claimPreviewPdfKey(bookId, namespace), signal);
   }
 
   async deleteClaimPreviewPdf(bookId: string, namespace: ClaimArtifactNamespace): Promise<void> {
@@ -429,10 +460,22 @@ export function readCloudConfig(
     );
   }
   const forcePathStyleRaw = env['PDF_STORAGE_FORCE_PATH_STYLE'];
+  const timeout = env['STORAGE_OPERATION_TIMEOUT_MS'];
+  const operationTimeoutMs = Number(timeout ?? DEFAULT_STORAGE_OPERATION_TIMEOUT_MS);
+  if (
+    !Number.isInteger(operationTimeoutMs) ||
+    operationTimeoutMs < 1 ||
+    operationTimeoutMs > 2_147_483_647
+  ) {
+    throw new Error(
+      'STORAGE_OPERATION_TIMEOUT_MS must be a positive integer no greater than 2147483647.',
+    );
+  }
   return {
     driver,
     bucket: env['PDF_STORAGE_BUCKET']!,
     region: env['PDF_STORAGE_REGION']!,
+    ...(timeout !== undefined && { operationTimeoutMs }),
     ...(endpoint ? { endpoint } : {}),
     accessKeyId: env['PDF_STORAGE_ACCESS_KEY_ID']!,
     secretAccessKey: env['PDF_STORAGE_SECRET_ACCESS_KEY']!,

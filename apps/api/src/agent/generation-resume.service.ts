@@ -71,12 +71,13 @@ export class GenerationResumeService {
     inputHash: string,
     fingerprint: string,
     referenceAssetRevision?: string | null,
+    signal?: AbortSignal,
   ) {
     const checkpoint = effectiveGenerationCheckpoint(book.generationCheckpoint);
     const confirmed = async (label: string, key: string) => {
       const manifest = checkpoint?.artifacts[label];
       const storedKey = typeof manifest?.key === 'string' ? manifest.key : key;
-      const decoded = await validateImage(await this.storage.getImageAsset(storedKey));
+      const decoded = await validateImage(await this.storage.getImageAsset(storedKey, signal));
       if (!decoded) return null;
       if (
         checkpoint &&
@@ -142,6 +143,7 @@ export class GenerationResumeService {
     runId: string,
     fencingVersion: number,
     referenceAssetRevision?: string | null,
+    signal?: AbortSignal,
   ): Promise<GenerationResumePlan> {
     const currentNamespace = claimNamespace(runId, fencingVersion);
     const inspected = await this.inspect(
@@ -149,6 +151,7 @@ export class GenerationResumeService {
       inputHash,
       compatibilityFingerprint,
       referenceAssetRevision,
+      signal,
     );
     const resumable = inspected.story !== null;
     const priorCharacterProfile = inspected.profile;
@@ -163,6 +166,7 @@ export class GenerationResumeService {
             copyForwardSourceNamespace,
             inspected.sheet.sha256,
             inspected.sheet.key,
+            signal,
           )
         : ({ status: 'missing' } as const);
 
@@ -187,6 +191,7 @@ export class GenerationResumeService {
     onReused?: (label: string, key: string, buffer: Buffer) => Promise<void>,
     expectedHashes?: Readonly<Record<string, string>>,
     sourceKeys?: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
   ): Promise<ImageReuseClassification> {
     const resolutions = await Promise.all(
       images.map(async (image) => {
@@ -202,9 +207,10 @@ export class GenerationResumeService {
           pageNumber: image.pageNumber,
           expectedSha256: expectedHashes?.[label],
           sourceKey: sourceKeys?.[label],
+          signal,
         });
         if (onReused && resolution.outcome !== 'regenerate') {
-          const bytes = await this.storage.getImageAsset(resolution.key);
+          const bytes = await this.storage.getImageAsset(resolution.key, signal);
           if (bytes) await onReused(label, resolution.key, bytes);
         }
         return { image, resolution };
@@ -234,6 +240,7 @@ export class GenerationResumeService {
     sourceNamespace: GenerationArtifactNamespace | null,
     expectedSha256: string,
     sourceKey?: string,
+    signal?: AbortSignal,
   ): Promise<{ status: ResumeAssetStatus; key?: string }> {
     if (!profile.hasCharacterSheet) return { status: 'missing' };
     const resolution = await resolveCharacterSheetArtifact({
@@ -242,6 +249,7 @@ export class GenerationResumeService {
       currentNamespace,
       sourceNamespace,
       expectedSha256,
+      signal,
       ...(sourceKey && { sourceKey }),
     });
     if (resolution.outcome === 'reused' || resolution.outcome === 'copied') {

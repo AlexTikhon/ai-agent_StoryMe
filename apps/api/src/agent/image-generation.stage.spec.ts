@@ -121,11 +121,13 @@ describe('ImageGenerationStage', () => {
       claimImageAssetKey('book-1', namespace, 'cover'),
       imageBytes('bytes-cover'),
       'image/png',
+      undefined,
     );
     expect(storage.saveImageAsset).toHaveBeenCalledWith(
       claimImageAssetKey('book-1', namespace, 'page', 1),
       imageBytes('bytes-page-1'),
       'image/png',
+      undefined,
     );
     expect(telemetry.snapshot().calls.map((call) => call.assetLabel)).toEqual(['cover', 'page_1']);
     expect(telemetry.snapshot().calls.map((call) => call.promptVersion)).toEqual([

@@ -12,6 +12,12 @@ import {
 import type { BookLayoutEntry } from '@book/types';
 import type { ImageBufferResolver } from '../pdf/pdf-renderer';
 import { readCloudConfig, type CloudPdfStorageConfig } from '../pdf/pdf-storage';
+import { throwIfAborted } from '../common/provider-execution';
+import {
+  cloudBodyToBuffer,
+  cloudStorageOperation,
+  DEFAULT_STORAGE_OPERATION_TIMEOUT_MS,
+} from '../storage/cloud-storage-operation';
 import {
   claimArtifactBasePath,
   type ClaimArtifactNamespace,
@@ -60,8 +66,9 @@ export interface ImageAssetStorage {
     key: string,
     buffer: Buffer,
     contentType: ImageAssetContentType,
+    signal?: AbortSignal,
   ): Promise<ImageAssetRef>;
-  getImageAsset(key: string): Promise<Buffer | undefined>;
+  getImageAsset(key: string, signal?: AbortSignal): Promise<Buffer | undefined>;
   /**
    * Idempotently removes one exact logical key under every supported extension.
    * A missing object is success; any other failure propagates. Callers verify
@@ -77,7 +84,11 @@ export interface ImageAssetStorage {
    * missing source and let every other failure (validation, permission,
    * network, malformed metadata) propagate.
    */
-  copyImageAsset(sourceKey: string, destinationKey: string): Promise<ImageAssetRef | undefined>;
+  copyImageAsset(
+    sourceKey: string,
+    destinationKey: string,
+    signal?: AbortSignal,
+  ): Promise<ImageAssetRef | undefined>;
 
   /**
    * Phase C — lists raw, driver-native keys of every claim-scoped image
@@ -153,24 +164,27 @@ export class LocalImageAssetStorage implements ImageAssetStorage {
     key: string,
     buffer: Buffer,
     contentType: ImageAssetContentType,
+    signal?: AbortSignal,
   ): Promise<ImageAssetRef> {
+    throwIfAborted(signal);
     const segments = validateImageAssetKey(key);
     const ext = extensionFor(contentType);
     const dir = join(this.root, 'images', ...segments.slice(0, -1));
     await mkdir(dir, { recursive: true });
     const path = join(dir, `${segments[segments.length - 1]}.${ext}`);
-    await writeFile(path, buffer);
+    await writeFile(path, buffer, { signal });
     return { key, path, contentType };
   }
 
-  async getImageAsset(key: string): Promise<Buffer | undefined> {
+  async getImageAsset(key: string, signal?: AbortSignal): Promise<Buffer | undefined> {
+    throwIfAborted(signal);
     const segments = validateImageAssetKey(key);
     const dir = join(this.root, 'images', ...segments.slice(0, -1));
     const base = segments[segments.length - 1]!;
     for (const ext of Object.values(CONTENT_TYPE_EXTENSIONS)) {
       const path = join(dir, `${base}.${ext}`);
       if (existsSync(path)) {
-        return readFile(path);
+        return readFile(path, { signal });
       }
     }
     return undefined;
@@ -184,7 +198,9 @@ export class LocalImageAssetStorage implements ImageAssetStorage {
   async copyImageAsset(
     sourceKey: string,
     destinationKey: string,
+    signal?: AbortSignal,
   ): Promise<ImageAssetRef | undefined> {
+    throwIfAborted(signal);
     const sourceSegments = validateImageAssetKey(sourceKey);
     const destinationSegments = validateImageAssetKey(destinationKey);
 
@@ -210,7 +226,9 @@ export class LocalImageAssetStorage implements ImageAssetStorage {
     }
 
     await mkdir(destinationDir, { recursive: true });
+    throwIfAborted(signal);
     await copyFile(sourcePath, destinationPath);
+    throwIfAborted(signal);
     return { key: destinationKey, path: destinationPath, contentType };
   }
 
@@ -239,19 +257,6 @@ function isNotFoundError(err: unknown): boolean {
   if (name === 'NoSuchKey' || name === 'NotFound') return true;
   const statusCode = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
   return statusCode === 404;
-}
-
-/** GetObject's Body is a Node.js Readable augmented with SDK helpers; normalize to a Buffer. */
-async function bodyToBuffer(body: unknown): Promise<Buffer> {
-  const withByteArray = body as { transformToByteArray?: () => Promise<Uint8Array> };
-  if (typeof withByteArray.transformToByteArray === 'function') {
-    return Buffer.from(await withByteArray.transformToByteArray());
-  }
-  const chunks: Buffer[] = [];
-  for await (const chunk of body as AsyncIterable<Buffer | Uint8Array>) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
 }
 
 /**
@@ -289,9 +294,11 @@ function encodeCopySource(bucket: string, key: string): string {
 export class CloudImageAssetStorage implements ImageAssetStorage {
   private readonly client: S3Client;
   private readonly bucket: string;
+  private readonly operationTimeoutMs: number;
 
   constructor(config: CloudPdfStorageConfig) {
     this.bucket = config.bucket;
+    this.operationTimeoutMs = config.operationTimeoutMs ?? DEFAULT_STORAGE_OPERATION_TIMEOUT_MS;
     this.client = new S3Client({
       region: config.region,
       ...(config.endpoint ? { endpoint: config.endpoint } : {}),
@@ -307,15 +314,19 @@ export class CloudImageAssetStorage implements ImageAssetStorage {
     key: string,
     buffer: Buffer,
     contentType: ImageAssetContentType,
+    signal?: AbortSignal,
   ): Promise<ImageAssetRef> {
     const cloudKey = imageObjectKey(key, contentType);
-    await this.client.send(
-      new PutObjectCommand({
-        Bucket: this.bucket,
-        Key: cloudKey,
-        Body: buffer,
-        ContentType: contentType,
-      }),
+    await cloudStorageOperation(this.operationTimeoutMs, signal, (abortSignal) =>
+      this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: cloudKey,
+          Body: buffer,
+          ContentType: contentType,
+        }),
+        { abortSignal },
+      ),
     );
     return { key, path: cloudKey, contentType };
   }
@@ -338,15 +349,18 @@ export class CloudImageAssetStorage implements ImageAssetStorage {
     }
   }
 
-  async getImageAsset(key: string): Promise<Buffer | undefined> {
+  async getImageAsset(key: string, signal?: AbortSignal): Promise<Buffer | undefined> {
     const segments = validateImageAssetKey(key);
     for (const ext of Object.values(CONTENT_TYPE_EXTENSIONS)) {
       const cloudKey = `images/${segments.join('/')}.${ext}`;
       try {
-        const result = await this.client.send(
-          new GetObjectCommand({ Bucket: this.bucket, Key: cloudKey }),
-        );
-        return await bodyToBuffer(result.Body);
+        return await cloudStorageOperation(this.operationTimeoutMs, signal, async (abortSignal) => {
+          const result = await this.client.send(
+            new GetObjectCommand({ Bucket: this.bucket, Key: cloudKey }),
+            { abortSignal },
+          );
+          return cloudBodyToBuffer(result.Body, abortSignal);
+        });
       } catch (err) {
         if (isNotFoundError(err)) continue;
         throw err;
@@ -364,6 +378,7 @@ export class CloudImageAssetStorage implements ImageAssetStorage {
   async copyImageAsset(
     sourceKey: string,
     destinationKey: string,
+    signal?: AbortSignal,
   ): Promise<ImageAssetRef | undefined> {
     const sourceSegments = validateImageAssetKey(sourceKey);
     validateImageAssetKey(destinationKey);
@@ -377,8 +392,10 @@ export class CloudImageAssetStorage implements ImageAssetStorage {
       const candidateKey = `images/${sourceSegments.join('/')}.${ext}`;
       let head;
       try {
-        head = await this.client.send(
-          new HeadObjectCommand({ Bucket: this.bucket, Key: candidateKey }),
+        head = await cloudStorageOperation(this.operationTimeoutMs, signal, (abortSignal) =>
+          this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: candidateKey }), {
+            abortSignal,
+          }),
         );
       } catch (err) {
         if (isNotFoundError(err)) continue;
@@ -403,12 +420,16 @@ export class CloudImageAssetStorage implements ImageAssetStorage {
       // rejected by S3 ("copy request is illegal... without changing the
       // object's metadata") — the identical-key case is handled explicitly
       // above instead of relying on that error.
-      await this.client.send(
-        new CopyObjectCommand({
-          Bucket: this.bucket,
-          CopySource: encodeCopySource(this.bucket, sourceCloudKey),
-          Key: destinationCloudKey,
-        }),
+      const copySource = encodeCopySource(this.bucket, sourceCloudKey);
+      await cloudStorageOperation(this.operationTimeoutMs, signal, (abortSignal) =>
+        this.client.send(
+          new CopyObjectCommand({
+            Bucket: this.bucket,
+            CopySource: copySource,
+            Key: destinationCloudKey,
+          }),
+          { abortSignal },
+        ),
       );
     }
     return { key: destinationKey, path: destinationCloudKey, contentType };
@@ -615,6 +636,7 @@ export async function buildImageBufferResolver(
   bookId: string,
   entries: readonly BookLayoutEntry[],
   namespace: ClaimArtifactNamespace,
+  signal?: AbortSignal,
 ): Promise<ImageBufferResolver> {
   const buffers = new Map<string, Buffer>();
 
@@ -623,7 +645,7 @@ export async function buildImageBufferResolver(
       .filter((entry) => entry.imageBlock)
       .map(async (entry) => {
         const key = claimImageAssetKey(bookId, namespace, entry.kind, entry.pageNumber);
-        const buffer = await storage.getImageAsset(key);
+        const buffer = await storage.getImageAsset(key, signal);
         if (buffer) buffers.set(entry.id, buffer);
       }),
   );

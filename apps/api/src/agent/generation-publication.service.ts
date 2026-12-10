@@ -23,7 +23,7 @@ import { imageAssetLabel } from './image-generation.stage';
 import { pdfPublicationStage } from './pdf-publication.stage';
 import type { StoryGenerationResult } from './story-generation-provider';
 import { assertBookLayoutQuality } from './book-layout-quality';
-import { asGenerationFailure } from '../common/provider-execution';
+import { asGenerationFailure, throwIfAborted } from '../common/provider-execution';
 
 export interface GenerationPublicationInput {
   book: Book;
@@ -128,9 +128,11 @@ export class GenerationPublicationService {
         pdfStorage: this.pdfStorage,
         logger: this.logger,
         artifactManifest: prepared.providerTelemetry.artifactManifest(),
+        signal: ctx.signal,
       });
       previewPdfUrl = published.previewPdfUrl;
     } catch (error) {
+      throwIfAborted(ctx.signal);
       const failure = asGenerationFailure(error, 'storage_failure');
       failureReason = failure.reason;
       pdfRenderError = failure.message;
@@ -155,6 +157,11 @@ export class GenerationPublicationService {
         imageGenerationResult.images,
         input.currentNamespace,
         null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ctx.signal,
       );
       missingAssetsAfterRetry.push(
         ...afterImages.missing.map(imageAssetLabel),
@@ -166,7 +173,12 @@ export class GenerationPublicationService {
     const pdfStatusBefore: ResumeAssetStatus =
       publishedNamespaceBefore.kind === 'not_ready'
         ? 'missing'
-        : (await publishedPreviewPdfExists(this.pdfStorage, book.id, publishedNamespaceBefore))
+        : (await publishedPreviewPdfExists(
+              this.pdfStorage,
+              book.id,
+              publishedNamespaceBefore,
+              ctx.signal,
+            ))
           ? 'valid'
           : 'invalid';
 

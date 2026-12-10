@@ -102,6 +102,7 @@ describe('CharacterReferenceStage', () => {
       sheetKey,
       imageBytes('sheet-bytes'),
       'image/png',
+      undefined,
     );
     expect(result.characterProfile.hasCharacterSheet).toBe(true);
     expect(result.characterSheetKey).toBe(sheetKey);

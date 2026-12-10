@@ -98,6 +98,7 @@ describe('resolveImageArtifact', () => {
     expect(storage.copyImageAsset).toHaveBeenCalledWith(
       'book-1/cover',
       claimImageAssetKey(BOOK_ID, CLAIM_A1, 'cover'),
+      undefined,
     );
     expect(
       (await storage.getImageAsset(claimImageAssetKey(BOOK_ID, CLAIM_A1, 'cover')))!.equals(
@@ -123,6 +124,7 @@ describe('resolveImageArtifact', () => {
     expect(storage.copyImageAsset).toHaveBeenCalledWith(
       claimImageAssetKey(BOOK_ID, CLAIM_B1, 'page', 3),
       claimImageAssetKey(BOOK_ID, CLAIM_A1, 'page', 3),
+      undefined,
     );
   });
 
@@ -142,6 +144,7 @@ describe('resolveImageArtifact', () => {
     expect(storage.copyImageAsset).toHaveBeenCalledWith(
       claimImageAssetKey(BOOK_ID, CLAIM_A1, 'cover'),
       claimImageAssetKey(BOOK_ID, CLAIM_A2, 'cover'),
+      undefined,
     );
   });
 
@@ -317,6 +320,7 @@ describe('resolveCharacterSheetArtifact', () => {
     expect(storage.copyImageAsset).toHaveBeenCalledWith(
       'book-1/character-sheet',
       claimCharacterSheetAssetKey(BOOK_ID, CLAIM_A1),
+      undefined,
     );
   });
 

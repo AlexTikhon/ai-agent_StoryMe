@@ -147,7 +147,7 @@ export class ImageGenerationStage implements GenerationStage<
           if (!(await validateImage(buffer)))
             throw asGenerationFailure(new Error('INVALID_GENERATED_IMAGE'), 'invalid_output');
           try {
-            await this.storage.saveImageAsset(key, buffer, contentType);
+            await this.storage.saveImageAsset(key, buffer, contentType, signal);
           } catch (error) {
             throw asGenerationFailure(error, 'storage_failure');
           }

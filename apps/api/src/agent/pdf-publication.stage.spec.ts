@@ -108,6 +108,7 @@ describe('PdfPublicationStage', () => {
       'book-1',
       namespace,
       Buffer.from('%PDF-stage-test'),
+      undefined,
     );
   });
 

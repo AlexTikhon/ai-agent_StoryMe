@@ -118,7 +118,11 @@ export class GenerationInputSnapshotBackfillService {
    * error as a permanent, non-retryable failure (see
    * GenerationQueueProcessor.process / BooksService.retryGeneration).
    */
-  async normalize(run: SnapshotBearingRun, attempt = 1): Promise<NormalizedGenerationInput> {
+  async normalize(
+    run: SnapshotBearingRun,
+    signal?: AbortSignal,
+    attempt = 1,
+  ): Promise<NormalizedGenerationInput> {
     const current = generationInputSnapshotSchema.safeParse(run.inputSnapshot);
     if (current.success) {
       const expectedHash = hashInputSnapshot(current.data);
@@ -155,7 +159,7 @@ export class GenerationInputSnapshotBackfillService {
       );
     }
 
-    const migrated = await this.migrateLegacy(run.id, run.bookId, legacy.data);
+    const migrated = await this.migrateLegacy(run.id, run.bookId, legacy.data, signal);
     const inputHash = hashInputSnapshot(migrated);
 
     // Compare-and-swap on the exact pre-migration snapshot value, not a
@@ -183,7 +187,7 @@ export class GenerationInputSnapshotBackfillService {
     });
     if (persistedCount === 0) {
       const fresh = await this.prisma.generationRun.findUniqueOrThrow({ where: { id: run.id } });
-      return this.normalize(fresh, attempt + 1);
+      return this.normalize(fresh, signal, attempt + 1);
     }
 
     this.logger.log(
@@ -226,6 +230,7 @@ export class GenerationInputSnapshotBackfillService {
     runId: string,
     bookId: string,
     legacy: LegacyGenerationInputSnapshotV1,
+    signal?: AbortSignal,
   ): Promise<GenerationInputSnapshot> {
     const base = {
       snapshotVersion: CURRENT_SNAPSHOT_VERSION as typeof CURRENT_SNAPSHOT_VERSION,
@@ -259,7 +264,7 @@ export class GenerationInputSnapshotBackfillService {
     // because the new digest columns are null on a legacy row — read the
     // bytes for real and compute the identity now, rather than treating a
     // legacy photo as if none had ever been uploaded.
-    const bytes = await this.imageAssetStorage.getImageAsset(legacy.childPhotoAssetKey);
+    const bytes = await this.imageAssetStorage.getImageAsset(legacy.childPhotoAssetKey, signal);
     if (!bytes) {
       throw new InvalidGenerationInputSnapshotError(
         runId,
@@ -274,7 +279,12 @@ export class GenerationInputSnapshotBackfillService {
     // BooksService.uploadChildPhoto so this migrated run's frozen identity
     // can never be invalidated by a later re-upload landing on the same key.
     const versionedKey = childPhotoAssetKey(bookId, randomUUID());
-    await this.imageAssetStorage.saveImageAsset(versionedKey, bytes, legacy.childPhotoContentType);
+    await this.imageAssetStorage.saveImageAsset(
+      versionedKey,
+      bytes,
+      legacy.childPhotoContentType,
+      signal,
+    );
 
     return {
       ...base,

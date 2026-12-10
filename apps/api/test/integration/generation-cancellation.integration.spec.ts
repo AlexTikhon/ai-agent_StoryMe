@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { PassThrough } from 'node:stream';
+import { S3Client } from '@aws-sdk/client-s3';
+import { Queue, QueueEvents, Worker } from 'bullmq';
 import { GenerationRunStatus, type Book, type GenerationRun, type Prisma } from '@prisma/client';
 import { PrismaService } from '../../src/database/prisma.service';
 import { GenerationRunService } from '../../src/agent/generation-run.service';
@@ -14,6 +17,12 @@ import { OutboxService, OUTBOX_STATUS_DISPATCHED } from '../../src/outbox/outbox
 import { OutboxDispatcherService } from '../../src/outbox/outbox-dispatcher.service';
 import { buildInputSnapshot, hashInputSnapshot } from '../../src/agent/generation-input-snapshot';
 import type { GenerationOutcome } from '../../src/agent/generation-outcome';
+import { GenerationQueueProcessor } from '../../src/agent/generation-queue.processor';
+import { GenerationInputSnapshotBackfillService } from '../../src/agent/generation-input-snapshot-backfill.service';
+import type { GenerationExecutionContext } from '../../src/agent/generation-execution-context';
+import { claimNamespace } from '../../src/agent/generation-artifact-namespace';
+import { CloudImageAssetStorage } from '../../src/images/image-asset-storage';
+import { CloudPdfStorage, type CloudPdfStorageConfig } from '../../src/pdf/pdf-storage';
 
 /**
  * Durable integration coverage against a real Postgres (see
@@ -153,6 +162,93 @@ describe('Generation cancellation (Phase G1, real Postgres)', () => {
       ...overrides,
     };
   }
+
+  it.each(['read', 'response body', 'write'])(
+    'releases a BullMQ delivery at the run deadline during a stalled storage %s',
+    async (operation) => {
+      const config: CloudPdfStorageConfig = {
+        driver: 's3',
+        bucket: 'fixture',
+        region: 'us-east-1',
+        endpoint: 'http://127.0.0.1:1',
+        accessKeyId: 'fixture',
+        secretAccessKey: 'fixture',
+        operationTimeoutMs: 15_000,
+      };
+      const images = new CloudImageAssetStorage(config);
+      const pdfs = new CloudPdfStorage(config);
+      const body = new PassThrough();
+      body.write(Buffer.from('first chunk'));
+      const send = vi
+        .spyOn(S3Client.prototype, 'send')
+        .mockImplementation(() =>
+          operation === 'response body' ? Promise.resolve({ Body: body }) : new Promise(() => {}),
+        );
+      let context: GenerationExecutionContext | undefined;
+      const processor = new GenerationQueueProcessor(
+        {
+          async runGenerationPipeline(ctx: GenerationExecutionContext) {
+            context = ctx;
+            if (operation === 'write') {
+              await pdfs.saveClaimPreviewPdf(
+                ctx.bookId,
+                claimNamespace(ctx.runId, ctx.fencingVersion),
+                Buffer.from('PDF fixture'),
+                ctx.signal,
+              );
+            } else {
+              await images.getImageAsset(`${ctx.bookId}/photo`, ctx.signal);
+            }
+            await coordinator.completeRun(ctx, completedOutcome());
+          },
+        } as never,
+        generationRunService,
+        coordinator,
+        new GenerationInputSnapshotBackfillService(prisma, images),
+      );
+      const name = `test-storage-deadline-${randomUUID()}`;
+      const connection = { url: process.env['REDIS_URL']!, maxRetriesPerRequest: null };
+      const queue = new Queue(name, { connection });
+      const events = new QueueEvents(name, { connection });
+      const worker = new Worker(name, (job, token) => processor.process(job, token), {
+        connection,
+      });
+      try {
+        await Promise.all([events.waitUntilReady(), worker.waitUntilReady()]);
+        const book = await createUserAndBook(3);
+        const run = await createRun(book, { processingDeadlineAt: new Date(Date.now() + 1_000) });
+        const job = await queue.add(
+          'run-generation',
+          { bookId: book.id, runId: run.id },
+          { jobId: run.id },
+        );
+        await job.waitUntilFinished(events, 5_000);
+
+        expect(await job.getState()).toBe('completed');
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0]?.[1]).toMatchObject({ abortSignal: { aborted: true } });
+        if (operation === 'response body') expect(body.destroyed).toBe(true);
+        expect(
+          await prisma.generationRun.findUniqueOrThrow({ where: { id: run.id } }),
+        ).toMatchObject({
+          status: 'failed',
+          errorCode: 'GENERATION_RUN_DEADLINE_EXCEEDED',
+        });
+        expect(await coordinator.completeRun(context!, completedOutcome())).toBe('stale_fence');
+        expect(await prisma.book.findUniqueOrThrow({ where: { id: book.id } })).toMatchObject({
+          activeRunId: null,
+          publishedRunId: null,
+          previewPdfUrl: null,
+        });
+      } finally {
+        await worker.close(true);
+        await queue.obliterate({ force: true });
+        await Promise.all([events.close(), queue.close()]);
+        body.destroy();
+        send.mockRestore();
+      }
+    },
+  );
 
   function createDeferred(): { promise: Promise<void>; resolve: () => void } {
     let resolve!: () => void;

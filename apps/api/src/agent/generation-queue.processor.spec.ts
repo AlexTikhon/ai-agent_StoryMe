@@ -392,10 +392,8 @@ describe('GenerationQueueProcessor', () => {
         coordinator as never,
         createMockSnapshotBackfillService() as never,
       );
-      books.runGenerationPipeline.mockImplementation(async (ctx) => {
-        expect(ctx.signal?.aborted).toBe(true);
-      });
       await processor.process(makeJob({ bookId: 'b-1', runId: 'run-1' }), TOKEN);
+      expect(books.runGenerationPipeline).not.toHaveBeenCalled();
       expect(coordinator.failAbandoned).toHaveBeenCalledWith(
         expect.objectContaining({ runId: 'run-1', fencingVersion: 4 }),
         expect.objectContaining({ errorCode: 'GENERATION_RUN_DEADLINE_EXCEEDED' }),

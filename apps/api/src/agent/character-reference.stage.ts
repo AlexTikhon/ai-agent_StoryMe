@@ -131,7 +131,11 @@ export class CharacterReferenceStage implements GenerationStage<
   }: CharacterBuildStageInput): Promise<CharacterBuildStageOutput> {
     const startedAt = Date.now();
     const { childName, childAge, theme, language } = input;
-    const { photo, integrityError } = await this.loadAndVerifyChildPhoto(bookId, input.childPhoto);
+    const { photo, integrityError } = await this.loadAndVerifyChildPhoto(
+      bookId,
+      input.childPhoto,
+      signal,
+    );
 
     const requirePersonalization =
       process.env['CHARACTER_FALLBACK_POLICY'] !== 'allow_degraded' &&
@@ -222,7 +226,7 @@ export class CharacterReferenceStage implements GenerationStage<
       throwIfAborted(signal);
       const key = claimCharacterSheetAssetKey(bookId, namespace);
       try {
-        await this.imageAssetStorage.saveImageAsset(key, buffer, contentType);
+        await this.imageAssetStorage.saveImageAsset(key, buffer, contentType, signal);
       } catch (storageError) {
         throw asGenerationFailure(storageError, 'storage_failure');
       }
@@ -274,7 +278,7 @@ export class CharacterReferenceStage implements GenerationStage<
       throwIfAborted(signal);
       const key = claimCharacterSheetAssetKey(bookId, namespace);
       try {
-        await this.imageAssetStorage.saveImageAsset(key, buffer, contentType);
+        await this.imageAssetStorage.saveImageAsset(key, buffer, contentType, signal);
       } catch (storageError) {
         throw asGenerationFailure(storageError, 'storage_failure');
       }
@@ -311,6 +315,7 @@ export class CharacterReferenceStage implements GenerationStage<
   async loadReference(
     bookId: string,
     characterSheetKey: string | undefined,
+    signal?: AbortSignal,
   ): Promise<CharacterReferenceLoadOutput> {
     if (!characterSheetKey) {
       if (
@@ -321,7 +326,7 @@ export class CharacterReferenceStage implements GenerationStage<
       return {};
     }
 
-    const buffer = await this.imageAssetStorage.getImageAsset(characterSheetKey);
+    const buffer = await this.imageAssetStorage.getImageAsset(characterSheetKey, signal);
     const decoded = await validateImage(buffer);
     if (!buffer || !decoded) {
       if (
@@ -342,10 +347,11 @@ export class CharacterReferenceStage implements GenerationStage<
   private async loadAndVerifyChildPhoto(
     bookId: string,
     childPhoto: CharacterReferenceInput['childPhoto'],
+    signal?: AbortSignal,
   ): Promise<{ photo?: { base64: string; contentType: string }; integrityError?: string }> {
     if (!childPhoto) return {};
 
-    const bytes = await this.imageAssetStorage.getImageAsset(childPhoto.assetKey);
+    const bytes = await this.imageAssetStorage.getImageAsset(childPhoto.assetKey, signal);
     if (!bytes) {
       this.logger.warn(
         `Book ${bookId} has childPhoto asset "${childPhoto.assetKey}" but no bytes were found in image storage; building character profile without a photo.`,

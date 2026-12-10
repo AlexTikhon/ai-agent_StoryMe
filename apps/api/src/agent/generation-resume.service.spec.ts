@@ -198,7 +198,7 @@ describe('GenerationResumeService', () => {
       priorSheet: { status: 'valid', key: currentKey },
       canReuseCharacterProfile: true,
     });
-    expect(storage.copyImageAsset).toHaveBeenCalledWith(sourceKey, currentKey);
+    expect(storage.copyImageAsset).toHaveBeenCalledWith(sourceKey, currentKey, undefined);
   });
 
   it('disables source copy-forward when the immutable input hash changed', async () => {
@@ -393,6 +393,7 @@ describe('GenerationResumeService', () => {
     expect(storage.copyImageAsset).toHaveBeenCalledWith(
       claimImageAssetKey('book-1', sourceNamespace, 'page', 1),
       claimImageAssetKey('book-1', currentNamespace, 'page', 1),
+      undefined,
     );
   });
 

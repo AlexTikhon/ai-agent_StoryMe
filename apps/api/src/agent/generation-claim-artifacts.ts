@@ -46,8 +46,9 @@ async function resolveArtifact(
   currentKey: string,
   sourceKey: string | null,
   expectedSha256?: string,
+  signal?: AbortSignal,
 ): Promise<ClaimArtifactResolution> {
-  const currentBuffer = await storage.getImageAsset(currentKey);
+  const currentBuffer = await storage.getImageAsset(currentKey, signal);
   const current = await validateImage(currentBuffer);
   if (current && (!expectedSha256 || current.sha256 === expectedSha256)) {
     return { key: currentKey, outcome: 'reused', sourceStatus: 'not-checked' };
@@ -56,7 +57,7 @@ async function resolveArtifact(
     return { key: currentKey, outcome: 'regenerate', sourceStatus: 'not-checked' };
   }
 
-  const sourceBuffer = await storage.getImageAsset(sourceKey);
+  const sourceBuffer = await storage.getImageAsset(sourceKey, signal);
   if (sourceBuffer == null) {
     return { key: currentKey, outcome: 'regenerate', sourceStatus: 'missing' };
   }
@@ -68,14 +69,14 @@ async function resolveArtifact(
   // Propagates on any operational failure (permission/network/etc.) — only a
   // genuinely missing source resolves to undefined (see copyImageAsset's own
   // doc comment in image-asset-storage.ts).
-  const copied = await storage.copyImageAsset(sourceKey, currentKey);
+  const copied = await storage.copyImageAsset(sourceKey, currentKey, signal);
   if (!copied) {
     // The source existed a moment ago (checked above) but disappeared before
     // the copy landed — treated the same as an ordinary missing source.
     return { key: currentKey, outcome: 'regenerate', sourceStatus: 'missing' };
   }
 
-  const verifyBuffer = await storage.getImageAsset(currentKey);
+  const verifyBuffer = await storage.getImageAsset(currentKey, signal);
   if (!verifyBuffer || !verifyBuffer.equals(sourceBuffer) || !(await validateImage(verifyBuffer))) {
     return { key: currentKey, outcome: 'regenerate', sourceStatus: 'invalid' };
   }
@@ -100,6 +101,7 @@ export async function resolveImageArtifact(params: {
   pageNumber?: number | undefined;
   expectedSha256?: string | undefined;
   sourceKey?: string | undefined;
+  signal?: AbortSignal | undefined;
 }): Promise<ClaimArtifactResolution> {
   const { storage, bookId, currentNamespace, sourceNamespace, kind, pageNumber } = params;
   const currentKey = claimImageAssetKey(bookId, currentNamespace, kind, pageNumber);
@@ -108,7 +110,7 @@ export async function resolveImageArtifact(params: {
     (sourceNamespace && !namespacesEqual(currentNamespace, sourceNamespace)
       ? imageKeyForNamespace(bookId, sourceNamespace, kind, pageNumber)
       : null);
-  return resolveArtifact(storage, currentKey, sourceKey, params.expectedSha256);
+  return resolveArtifact(storage, currentKey, sourceKey, params.expectedSha256, params.signal);
 }
 
 /** Character-sheet counterpart to resolveImageArtifact — see its doc comment. */
@@ -119,6 +121,7 @@ export async function resolveCharacterSheetArtifact(params: {
   sourceNamespace: GenerationArtifactNamespace | null;
   expectedSha256?: string | undefined;
   sourceKey?: string | undefined;
+  signal?: AbortSignal | undefined;
 }): Promise<ClaimArtifactResolution> {
   const { storage, bookId, currentNamespace, sourceNamespace } = params;
   const currentKey = claimCharacterSheetAssetKey(bookId, currentNamespace);
@@ -127,5 +130,5 @@ export async function resolveCharacterSheetArtifact(params: {
     (sourceNamespace && !namespacesEqual(currentNamespace, sourceNamespace)
       ? characterSheetKeyForNamespace(bookId, sourceNamespace)
       : null);
-  return resolveArtifact(storage, currentKey, sourceKey, params.expectedSha256);
+  return resolveArtifact(storage, currentKey, sourceKey, params.expectedSha256, params.signal);
 }

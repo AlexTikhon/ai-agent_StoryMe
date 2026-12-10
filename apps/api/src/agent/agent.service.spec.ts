@@ -1013,6 +1013,7 @@ describe('AgentService', () => {
           sheetKey(RUN_1),
           expect.any(Buffer),
           'image/png',
+          undefined,
         );
         warnSpy.mockRestore();
       });
@@ -1796,6 +1797,7 @@ describe('AgentService', () => {
         'b-1',
         claimNs(RUN_1, 1),
         mockBuffer,
+        undefined,
       );
     });
 
@@ -2027,6 +2029,7 @@ describe('AgentService', () => {
           sheetKey(RUN_1),
           expect.any(Buffer),
           'image/png',
+          undefined,
         );
         expect(renderStorybookPdf).not.toHaveBeenCalled();
         expect(mockPdfStorage.savePreviewPdf).not.toHaveBeenCalled();
@@ -2118,6 +2121,7 @@ describe('AgentService', () => {
           sheetKey(RUN_1),
           expect.any(Buffer),
           'image/png',
+          undefined,
         );
         expect(renderStorybookPdf).not.toHaveBeenCalled();
         expect(
@@ -2807,6 +2811,7 @@ describe('AgentService', () => {
         imgKey(RUN_2, 'back_cover'),
         expect.any(Buffer),
         expect.any(String),
+        undefined,
       );
       expect(savedAssets.get(imgKey(RUN_2, 'cover'))).toBeDefined();
       expect(renderStorybookPdf).toHaveBeenCalled();
@@ -2859,6 +2864,7 @@ describe('AgentService', () => {
           key,
           expect.any(Buffer),
           expect.any(String),
+          undefined,
         );
       }
     });
@@ -2907,10 +2913,12 @@ describe('AgentService', () => {
       expect(mockImageAssetStorage.copyImageAsset).toHaveBeenCalledWith(
         imageAssetKey('b-1', 'cover'),
         imgKey(RUN_2, 'cover'),
+        undefined,
       );
       expect(mockImageAssetStorage.copyImageAsset).toHaveBeenCalledWith(
         characterSheetAssetKey('b-1'),
         sheetKey(RUN_2),
+        undefined,
       );
       expect(savedAssets.get(imgKey(RUN_2, 'cover'))).toBeDefined();
       expect(result.status).toBe('complete');
@@ -2944,6 +2952,7 @@ describe('AgentService', () => {
       expect(mockImageAssetStorage.copyImageAsset).toHaveBeenCalledWith(
         imgKey(RUN_1, 'cover', undefined, 1),
         imgKey(RUN_1, 'cover', undefined, 2),
+        undefined,
       );
       expect(result.status).toBe('complete');
     });

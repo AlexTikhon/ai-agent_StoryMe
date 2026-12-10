@@ -546,11 +546,12 @@ describe('buildGenerationDiagnostics — publication and latest-attempt provenan
     );
     const errorLog = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 
-    const { reference, loadError } = await stage.loadReference('b-1', sheetKey);
+    const { signal } = new AbortController();
+    const { reference, loadError } = await stage.loadReference('b-1', sheetKey, signal);
 
     // The real stage error names the storage key and is still logged internally.
     expect(reference).toBeUndefined();
-    expect(storage.getImageAsset).toHaveBeenCalledWith(sheetKey);
+    expect(storage.getImageAsset).toHaveBeenCalledWith(sheetKey, signal);
     expect(loadError).toContain(sheetKey);
     expect(errorLog).toHaveBeenCalledWith(loadError);
     errorLog.mockRestore();

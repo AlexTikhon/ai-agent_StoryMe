@@ -6,6 +6,7 @@ import { renderStorybookPdf, type ImageBufferResolver } from '../pdf/pdf-rendere
 import type { PdfStorage } from '../pdf/pdf-storage';
 import type { ClaimArtifactNamespace } from './generation-artifact-namespace';
 import type { GenerationStage } from './generation-stage';
+import { throwIfAborted } from '../common/provider-execution';
 
 interface StageLogger {
   log(message: string): void;
@@ -20,6 +21,7 @@ export interface PdfPublicationStageInput {
   readonly pdfStorage: PdfStorage;
   readonly logger: StageLogger;
   readonly artifactManifest?: Record<string, unknown>;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface PdfPublicationStageOutput {
@@ -85,14 +87,17 @@ export class PdfPublicationStage implements GenerationStage<
     pdfStorage,
     logger,
     artifactManifest,
+    signal,
   }: PdfPublicationStageInput): Promise<PdfPublicationStageOutput> {
     const resolveImageBuffer = await buildImageBufferResolver(
       imageAssetStorage,
       bookId,
       bookLayout.entries,
       namespace,
+      signal,
     );
     await assertAllImagesResolved(logger, bookId, bookLayout, resolveImageBuffer, artifactManifest);
+    throwIfAborted(signal);
     logger.log(
       `Rendering PDF for book ${bookId}: ${bookLayout.entries.length} pages — ${bookLayout.entries.map(describeEntry).join(', ')}.`,
     );
@@ -102,7 +107,8 @@ export class PdfPublicationStage implements GenerationStage<
     // publishes this URL only after the attempt wins its terminal fencing
     // transaction. A stale attempt can therefore leave only an orphaned claim
     // artifact, never overwrite the visible book PDF.
-    const saved = await pdfStorage.saveClaimPreviewPdf(bookId, namespace, buffer);
+    throwIfAborted(signal);
+    const saved = await pdfStorage.saveClaimPreviewPdf(bookId, namespace, buffer, signal);
     return { previewPdfUrl: saved.url };
   }
 }

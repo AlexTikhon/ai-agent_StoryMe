@@ -78,6 +78,7 @@ export class AgentService {
       ctx.inputHash,
       prepared.compatibilityFingerprint,
       resolvedInput.childPhoto?.sha256 ?? null,
+      ctx.signal,
     );
     const estimate = revalidateExecution(
       prepared.policy,
@@ -96,6 +97,7 @@ export class AgentService {
       ctx.runId,
       ctx.fencingVersion,
       resolvedInput.childPhoto?.sha256 ?? null,
+      ctx.signal,
     );
 
     let charBuildResult: CharacterBuildStageOutput;
