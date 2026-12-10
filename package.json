@@ -7,6 +7,11 @@
     "node": ">=24.0.0 <25",
     "pnpm": ">=9.0.0"
   },
+  "pnpm": {
+    "overrides": {
+      "@nestjs/platform-express@10>multer": "2.5.0"
+    }
+  },
   "scripts": {
     "archive:clean": "node scripts/archive-clean.mjs",
     "archive:clean:test": "node --test scripts/archive-clean.test.mjs",
