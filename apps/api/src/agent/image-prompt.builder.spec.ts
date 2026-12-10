@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { MockCharacterProfileProvider } from './character-profile-provider';
-import { buildCharacterSheetPrompt } from '../images/openai-image-generation-provider';
+import {
+  buildCharacterSheetPrompt,
+  buildImagePrompt,
+  buildReferenceImagePrompt,
+} from '../images/openai-image-generation-provider';
 import { createCharacterVisualBible } from './character-visual-bible';
 import { buildBookImagePrompt } from './image-prompt.builder';
 import { PROMPT_VERSIONS } from './prompt-versions';
+import { PROMPT_SPECS } from './prompt-specs';
 
 async function bible() {
   const profile = await new MockCharacterProfileProvider().buildProfile({
@@ -17,6 +22,33 @@ async function bible() {
 }
 
 describe('canonical visual prompt flow', () => {
+  it(`snapshots the character sheet prompt (${PROMPT_SPECS.characterReference.version}). Bump the prompt version in prompt-specs.ts (via prompt-versions.ts) for intended text changes.`, async () => {
+    const { profile } = await bible();
+    expect(buildCharacterSheetPrompt(profile)).toMatchSnapshot();
+  });
+
+  it(`snapshots the illustration prompts (${PROMPT_SPECS.pageImage.version}). Bump the prompt version in prompt-specs.ts (via prompt-versions.ts) for intended text changes.`, async () => {
+    const value = await bible();
+    const prompt = buildBookImagePrompt({
+      bible: value.bible,
+      scene: {
+        kind: 'page',
+        theme: 'space',
+        summary: 'Mia opens the observatory door',
+        action: 'Mia checks the moon map',
+        location: 'the observatory',
+        mood: 'quiet and curious',
+        supportingDetails: ['a telescope', 'a glowing star chart'],
+        wardrobeChange: 'a raincoat over her outfit',
+      },
+    });
+
+    expect({
+      generation: buildImagePrompt({ prompt }),
+      editWithReference: buildReferenceImagePrompt({ prompt }),
+    }).toMatchSnapshot();
+  });
+
   it('uses the same immutable visual bible in the reference and page prompts', async () => {
     const value = await bible();
     const page = buildBookImagePrompt({

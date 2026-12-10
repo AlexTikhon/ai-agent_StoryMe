@@ -11,6 +11,7 @@ import {
   type StoryGenerationInput,
 } from './story-generation-provider';
 import { finalizeCharacterProfile } from './character-appearance';
+import { PROMPT_SPECS } from './prompt-specs';
 
 const DEFAULT_CHARACTER_PROFILE: CharacterProfile = {
   childName: 'Mia',
@@ -88,6 +89,12 @@ const repairReport: QualityReport = {
 };
 
 describe('buildStoryGenerationPrompt', () => {
+  it(`snapshots the story prompt (${PROMPT_SPECS.story.version}). Bump the prompt version in prompt-specs.ts (via prompt-versions.ts) for intended text changes.`, () => {
+    expect(
+      buildStoryGenerationPrompt(makeInput({ educationalMessage: 'Share what you learn.' }), 4),
+    ).toMatchSnapshot();
+  });
+
   it('includes childName, childAge, theme, language, and target page count', () => {
     const input = makeInput({ childName: 'Leo', childAge: 7, theme: 'space', language: 'fr' });
     const { user } = buildStoryGenerationPrompt(input, 8);
@@ -168,6 +175,15 @@ describe('buildStoryGenerationPrompt', () => {
     expect(system + user).not.toMatch(/undefined|\[object Object\]/u);
     expect(system + user).not.toContain('sk-test');
   });
+});
+
+it(`snapshots the repair prompt (${PROMPT_SPECS.storyRepair.version}). Bump the prompt version in prompt-specs.ts (via prompt-versions.ts) for intended text changes.`, async () => {
+  const generationInput = makeInput({ pageCount: 4, educationalMessage: 'Share what you learn.' });
+  const candidate = await new MockStoryGenerationProvider().generateStory(generationInput);
+
+  expect(
+    buildStoryRepairPrompt({ generationInput, candidate, qualityReport: repairReport }, 4),
+  ).toMatchSnapshot();
 });
 
 describe('OpenAIStoryGenerationProvider', () => {
